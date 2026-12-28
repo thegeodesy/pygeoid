@@ -9,6 +9,7 @@ from ._catalogue import (
     fetch_datasets,
     verify_datasets,
 )
+from ._gravity import read_gravity
 
 __all__ = [
     "Collection",
@@ -17,5 +18,6 @@ __all__ = [
     "collections",
     "datasets",
     "fetch_datasets",
+    "read_gravity",
     "verify_datasets",
 ]
