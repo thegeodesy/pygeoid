@@ -1,10 +1,11 @@
-"""Scheduled probes of public regional sources and original dataset editions."""
+"""Scheduled probes of public gravity sources and original dataset editions."""
 
 import json
 import ssl
+from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import check_data
 from thegeodesy.data import probes
@@ -15,6 +16,7 @@ PROJECT = "pygeoid"
 # The order follows each collection's public source list. CI pins that list
 # separately so a reorder cannot silently move a probe to another provider.
 _PAGES = {
+    "icgem": (("icgem.static", "EGM96.gfc"),),
     "colorado": (
         ("colorado.experiment", "Colorado 1 cm"),
         ("colorado.readme", "%PDF-"),
@@ -44,6 +46,7 @@ _PENDING = {
 # Expected records excluding headers. A structural check of an original file
 # cannot certify its scientific interpretation.
 _RECORDS = {
+    "icgem.egm96": (21, 65339),
     "colorado.land": (0, 59303),
     "colorado.ms05": (1, 283716),
     "colorado.refb": (0, 2401336),
@@ -89,8 +92,8 @@ def inventory():
         or ids != _RECORDS.keys()
     ):
         raise ValueError("Review the sample and row controls for every edition")
-    if sum(d.file.size for d in entries) > 180_000_000:
-        raise ValueError("Review the regional transfer budget")
+    if sum(d.file.size for d in entries) > check_data._TRANSFER_LIMIT:
+        raise ValueError("Review the gravity data transfer budget")
     resources = {
         key: Resource(
             project=PROJECT,
@@ -108,7 +111,7 @@ def inventory():
     for key, (url, _) in _pages():
         resources[key] = Resource(
             project=PROJECT,
-            adapter="regional-2",
+            adapter="icgem-1" if key == "icgem.static" else "regional-2",
             capability="discovery",
             url=url,
             reason="Catalogue route only",
@@ -116,15 +119,16 @@ def inventory():
             edition="discovery",
             access="public",
             metadata=_METADATA.get(key),
-            budget_bytes=_PAGE_LIMIT * (2 if key in _METADATA else 1),
+            budget_bytes=_PAGE_LIMIT
+            * (2 if key in _METADATA or key == "icgem.static" else 1),
         )
     for d in entries:
         f = d.file
         resources[f.id] = Resource(
             project=PROJECT,
-            adapter="regional-2",
+            adapter="icgem-1" if d.collection == "icgem" else "regional-2",
             url=f.url,
-            capability="regional",
+            capability="global" if d.collection == "icgem" else "regional",
             controls=dict(_CONTROLS[f.id], records=_RECORDS[f.id][1]),
             full=5,
             provider=d.provider,
@@ -247,6 +251,16 @@ def _discovery(key, url, marker):
 # Independent field transcriptions from the pinned provider editions.
 # Compare at printed precision and keep the height difference signed.
 _CONTROLS = {
+    "icgem.egm96": dict(
+        name="EGM96",
+        degree=360,
+        tide="tide-free",
+        gm=398600441500000.0,
+        radius=6378136.3,
+        c20=-0.484165371736e-3,
+        s360=-0.830224945525e-10,
+        sigma_c20=0.35610635e-10,
+    ),
     "colorado.land": dict(gravity_mGal=979220.342, groups=137, unknown_years=32042),
     "colorado.ms05": dict(gravity_mGal=978431.7755, groups=56),
     "colorado.refb": dict(c20=-0.484169455272e-3, degree=2190),
@@ -258,7 +272,24 @@ _CONTROLS = {
 def _records(key, path):
     from pygeoid.io.regional import inspect_records
 
-    fields = inspect_records(key, path)
+    if key == "icgem.egm96":
+        from pygeoid import u
+        from pygeoid.io import read_icgem
+
+        model = read_icgem(path, zero_degrees=(1,))
+        fields = dict(
+            name=model.name,
+            degree=model.degree,
+            tide=model.tide_system,
+            gm=float(model.gm.m_as(u.m**3 / u.s**2)),
+            radius=float(model.radius.m_as(u.m)),
+            c20=float(model.coefficients.cosine[3]),
+            s360=float(model.coefficients.sine[-1]),
+            sigma_c20=float(model.errors["formal"].cosine[3]),
+            records=len(model.coefficients.cosine) - 2,
+        )
+    else:
+        fields = inspect_records(key, path)
     if fields["records"] != _RECORDS[key][1]:
         raise ValueError("Unexpected number of provider records")
     return fields
@@ -269,6 +300,12 @@ def _sample(key, data):
     # without converting coordinates, interpreting gravity or reducing heights.
     lines = data.splitlines()
     try:
+        if key == "icgem.egm96":
+            return (
+                b"modelname                   EGM96" in data
+                and b"0.3986004415E+15" in data
+                and b"-0.484165371736e-03" in data
+            )
         if key == "colorado.land":
             return lines[0].split()[3] == b"979220.342"
         if key == "colorado.ms05":
@@ -284,6 +321,17 @@ def _sample(key, data):
     raise ValueError("Missing sample control")
 
 
+class _Links(HTMLParser):
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.urls = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and (href := dict(attrs).get("href")):
+            self.urls.add(urljoin(self.page, href))
+
+
 def probe(key, mode):
     """Check one fixed catalogue entry, leaving user caches untouched."""
     from pygeoid.io import datasets
@@ -293,6 +341,19 @@ def probe(key, mode):
     if key in _PENDING:
         return {"levels": {}, "status": "manual"}
     pages = dict(_pages())
+    if key == "icgem.static":
+        page, _ = pages[key]
+        endpoint, html = probes.discover(
+            page, project="PyGeoid", max_bytes=2 * _PAGE_LIMIT - 1, complete=True
+        )
+        links = _Links(page)
+        links.feed(html.decode("utf-8"))
+        links.close()
+        if endpoint != page or datasets("icgem")[0].file.url not in links.urls:
+            raise RuntimeError("ICGEM catalogue link changed")
+        return dict(
+            levels={"L1": "passed", "L2": "passed"}, metrics={"sample_bytes": len(html)}
+        )
     if key in pages:
         return _discovery(key, *pages[key])
     item = {d.file.id: d for d in datasets()}[key]

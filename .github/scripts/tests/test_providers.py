@@ -39,7 +39,7 @@ class RegionalChecks(unittest.TestCase):
         urls = [url for region in collections() for url in region.sources]
         self.assertEqual(
             sha256("\n".join(urls).encode()).hexdigest(),
-            "edd2e355c996a7b1d28008d8bb3ad2746f2891bb8a4821cee1f06522f5474341",
+            "17e9fa5d8fe7cf66cefd362349caaf495797a91991dcede9870aafd1e139452d",
         )
         self.assertEqual(
             {
@@ -56,6 +56,48 @@ class RegionalChecks(unittest.TestCase):
         with patch("pygeoid.io.datasets", return_value=datasets()[:-1]):
             with self.assertRaises(ValueError):
                 providers.inventory()
+
+    def test_icgem_discovery(self):
+        from urllib.parse import urlsplit
+
+        from pygeoid.io import datasets
+
+        url = "https://icgem.gfz.de/tom_longtime"
+        link = urlsplit(datasets("icgem")[0].file.url).path
+        with patch.object(providers.probes, "discover") as discover:
+            discover.return_value = (url, f'<a href="{link}">gfc</a>'.encode())
+            assert providers.probe("icgem.static", "daily")["levels"]["L2"] == "passed"
+            discover.return_value = (url, b'<a href="/changed/EGM96.gfc">gfc</a>')
+            with self.assertRaises(RuntimeError):
+                providers.probe("icgem.static", "weekly")
+
+            for fake in [f'<a data-href="{link}">', f'<!-- <a href="{link}"> -->']:
+                discover.return_value = (url, fake.encode())
+                with self.assertRaises(RuntimeError):
+                    providers.probe("icgem.static", "daily")
+
+    def test_icgem_read_and_controls(self):
+        import tarfile
+        from tempfile import TemporaryDirectory
+
+        from pygeoid.io import datasets
+
+        key = "icgem.egm96"
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "model.gfc"
+            data = Path(__file__).resolve().parents[3] / "tests/earth/gravity/data"
+            with tarfile.open(data / "egm96.gfc.tar.gz") as archive:
+                target.write_bytes(archive.extractfile("egm96.gfc").read())
+            assert datasets("icgem")[0].verify_local(target) == target
+            with patch.object(providers.probes, "verified_file") as fetch:
+                fetch.return_value.__enter__.return_value = target
+                result = providers.probe(key, "candidate")
+                assert result["levels"]["L5"] == "passed"
+                with patch.dict(providers._CONTROLS, {key: {"c20": 1}}):
+                    assert providers.probe(key, "monthly")["levels"]["L5"] == "failed"
+            sample = target.read_bytes()[:1024]
+            assert providers._sample(key, sample)
+            assert not providers._sample(key, b"missing")
 
     def test_discovery_and_manual(self):
         with patch("urllib.request.OpenerDirector.open") as fetch:

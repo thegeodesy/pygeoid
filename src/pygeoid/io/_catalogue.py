@@ -1,4 +1,4 @@
-"""Offline regional catalogue and explicit acquisition of original files."""
+"""Offline gravity catalogue and explicit acquisition of original files."""
 
 from collections.abc import Mapping, Set
 from dataclasses import dataclass
@@ -9,7 +9,7 @@ from thegeodesy.data import DatasetFile, DatasetManifest
 
 @dataclass(frozen=True, slots=True)
 class Collection:
-    """Regional experiment, provider references and outstanding inputs.
+    """Scientific collection, provider references and outstanding inputs.
 
     A collection can be listed before individual files are qualified.
     Only entries returned by `datasets` have pinned byte identities.
@@ -111,6 +111,12 @@ _COLLECTIONS = (
         ),
         "USGS station files and NOAA bathymetry require edition selection.",
     ),
+    Collection(
+        "icgem",
+        "Static global Earth gravity fields",
+        ("https://icgem.gfz.de/tom_longtime",),
+        "Only the listed static editions have verified file identities.",
+    ),
 )
 
 
@@ -194,11 +200,32 @@ _DATASETS = (
         "SHA-256 computed from the ISG download. No provider checksum asserted.",
         "2026-12-28",
     ),
+    Dataset(
+        "icgem",
+        DatasetFile(
+            "icgem.egm96",
+            "icgem-1996",
+            "icgem/1996/EGM96.gfc",
+            5_620_000,
+            "5247a9e9c316dd2c8f8fd491d53be0e163cb5cb3676b021754240cc9e44cb43b",
+            "https://icgem.gfz.de/getmodel/gfc/"
+            "971b0a3b49a497910aad23cd85e066d4cd9af0aeafe7ce6301a696bed8570be3/"
+            "EGM96.gfc",
+        ),
+        "gravity model",
+        "EGM96 through degree 360. Tide-free with formal errors. "
+        "Read with read_icgem(path, zero_degrees=(1,)) for geocentric degree one.",
+        "International Centre for Global Earth Models (ICGEM), GFZ",
+        "Lemoine et al. (1998), NASA/TP-1998-206861, EGM96.",
+        "Consult the original authors and ICGEM before redistribution.",
+        "SHA-256 calculated from the downloaded file. The URL is an identifier.",
+        "2026-12-28",
+    ),
 )
 
 
 def collections():
-    """Return all six regional Collection descriptions without network access."""
+    """Return regional and global model collections without network access."""
     return _COLLECTIONS
 
 
@@ -248,7 +275,7 @@ def verify_datasets(selection, *, root):
 
 
 def fetch_datasets(selection, *, root, downloader=None):
-    """Retrieve selected regional inputs and return verified files in order.
+    """Retrieve selected gravity inputs and return verified files in order.
 
     Parameters
     ----------
@@ -282,6 +309,9 @@ def fetch_datasets(selection, *, root, downloader=None):
     >>> key = (entry.file.id, entry.file.edition)
     >>> key
     ('colorado.land', 'ngs-2021')
+    >>> egm, = datasets("icgem")
+    >>> (egm.file.id, egm.file.edition)
+    ('icgem.egm96', 'icgem-1996')
     """
     chosen, manifest = _selection(selection)
     if any(f.url is None for f in manifest.entries):
