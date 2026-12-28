@@ -2,7 +2,7 @@
 
 from ._comparison import GravityComparison, compare_gravity
 from ._evaluation import ModelEvaluation, convert_tide, evaluate_model
-from ._gravity import GravityObservations, GravityRow
+from ._gravity import GravityObservations, GravityRow, PotentialObservations
 from ._model import GravityModel, ModelSource
 from ._profile import GravityProfile, gravity_profile
 from ._survey import GravitySurvey
@@ -16,6 +16,7 @@ __all__ = [
     "GravitySurvey",
     "ModelEvaluation",
     "ModelSource",
+    "PotentialObservations",
     "compare_gravity",
     "convert_tide",
     "evaluate_model",

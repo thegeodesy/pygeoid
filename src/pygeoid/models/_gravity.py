@@ -23,7 +23,7 @@ def _ids(items):
 
 @dataclass(frozen=True, slots=True)
 class GravityRow(ObservationRow):
-    """One gravity observation at one or more evaluation sites.
+    """One gravity or potential observation at one or more evaluation sites.
 
     Parameters
     ----------
@@ -79,7 +79,42 @@ class GravityRow(ObservationRow):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class GravityObservations:
+class _ObservationBlock:
+    """Bind one physical observable to dated sites and labelled rows."""
+
+    sites: FieldSites
+    observations: ObservationVector
+    rows: Mapping[str, GravityRow]
+    tide_system: str
+    correction_basis: str
+    operator: ObservationOperator = field(init=False, repr=False)
+
+    def _bind(self, unit):
+        obs = self.observations
+        if not isinstance(self.sites, FieldSites) or not isinstance(
+            obs, ObservationVector
+        ):
+            raise TypeError("Supply field sites and an observation vector")
+        if any(obs.mask) or set(self.rows) != set(obs.ids):
+            raise ValueError("Supply one operator per active observation")
+        rows = {key: self.rows[key] for key in obs.ids}
+        if not all(isinstance(r, GravityRow) for r in rows.values()):
+            raise TypeError("Expected gravity rows")
+        operator = ObservationOperator(self.sites.ids, rows)
+        tide = tide_system(self.tide_system)
+        if tide not in ("zero-tide", "mean-tide", "tide-free"):
+            raise ValueError("Specify a recognised tide system")
+        _ids((self.correction_basis,))
+        object.__setattr__(self, "tide_system", tide)
+        object.__setattr__(self, "operator", operator)
+        object.__setattr__(self, "rows", operator.rows)
+        object.__setattr__(
+            self, "observations", ObservationVector(obs.ids, obs.values.to(unit))
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class GravityObservations(_ObservationBlock):
     """Reduced gravity and the operator mapping field samples to those rows.
 
     Parameters
@@ -108,38 +143,47 @@ class GravityObservations:
         only for mathematical operations without a physical model.
     """
 
-    sites: FieldSites
-    observations: ObservationVector
-    rows: Mapping[str, GravityRow]
-    tide_system: str
-    correction_basis: str
     observable: str | None = None
-    operator: ObservationOperator = field(init=False, repr=False)
 
     def __post_init__(self):
-        obs = self.observations
-        if not isinstance(self.sites, FieldSites) or not isinstance(
-            obs, ObservationVector
-        ):
-            raise TypeError("Supply field sites and an observation vector")
-        if any(obs.mask) or set(self.rows) != set(obs.ids):
-            raise ValueError("Supply one operator per active observation")
-        rows = {key: self.rows[key] for key in obs.ids}
-        if not all(isinstance(r, GravityRow) for r in rows.values()):
-            raise TypeError("Expected gravity rows")
-        operator = ObservationOperator(self.sites.ids, rows)
-        tide = tide_system(self.tide_system)
-        if tide not in ("zero-tide", "mean-tide", "tide-free"):
-            raise ValueError("Specify a recognised tide system")
-        _ids((self.correction_basis,))
         if self.observable is not None and (
             not isinstance(self.observable, str)
             or self.observable not in ("gravity-magnitude", "inward-radial-gravity")
         ):
             raise ValueError("Expected gravity magnitude or inward radial gravity")
-        object.__setattr__(self, "tide_system", tide)
-        object.__setattr__(self, "operator", operator)
-        object.__setattr__(self, "rows", operator.rows)
-        object.__setattr__(
-            self, "observations", ObservationVector(obs.ids, obs.values.to(u.uGal))
-        )
+        self._bind(u.uGal)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PotentialObservations(_ObservationBlock):
+    """Gravitational potential or its residual on a common potential datum.
+
+    Parameters
+    ----------
+    sites : thegeodesy.fields.FieldSites
+        Ordered evaluation points at their coordinate epochs.
+    observations : ObservationVector
+        Unmasked values in m²/s² or equivalent units. Use the positive
+        gravitational potential with zero at infinity, excluding rotation.
+        For residuals subtract a matching background on that datum.
+    rows : mapping of str to GravityRow
+        One sampling row per observation ID, using all and only the sites.
+        A directed difference is potential at the end minus potential
+        at the start. Convert geopotential numbers to this convention
+        and account for rotation before forming the observations.
+    tide_system, correction_basis : str
+        Permanent tide system and identifier of the physical reduction.
+
+    Raises
+    ------
+    TypeError, ValueError
+        For incompatible sites, units, rows or declarations.
+
+    Notes
+    -----
+    Values are converted to m²/s². The ``operator`` maps site samples
+    to observation order and preserves the signed source responses.
+    """
+
+    def __post_init__(self):
+        self._bind(u.m**2 / u.s**2)
