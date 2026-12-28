@@ -150,8 +150,15 @@ def _network(data, seen):
 def _network_operator(data, g):
     parents = data["parents"]
     reduction = data["reduction"]
-    matrix = np.asarray(reduction["coefficients"], dtype=float)
-    centres = np.asarray(reduction["centres_ugal"], dtype=float)
+    matrix = reduction["coefficients"]
+    centres = reduction["centres_ugal"]
+    # Check the stored numbers before conversion can hide strings or booleans.
+    if any(type(v) not in (int, float) for row in matrix for v in row) or any(
+        type(v) not in (int, float) for v in centres
+    ):
+        raise ValueError("Expected bare real network coefficients and centres")
+    matrix = np.asarray(matrix, dtype=float)
+    centres = np.asarray(centres, dtype=float)
     if (
         matrix.shape != (len(data["observations"].ids), len(g))
         or centres.shape != g.shape
@@ -197,8 +204,13 @@ def _endpoints(data):
         raise ValueError("Expected one label per fitted parameter")
     cols = {key: i for i, (kind, key) in enumerate(labels) if kind == "gravity"}
     datum = _label(info["datum"])
-    if datum in cols:
-        raise ValueError("The gravity datum cannot be a fitted parameter")
+    points = {data["evidence"][k]["point"] for k in data["parents"].ids}
+    if (
+        datum not in points
+        or len(cols) != sum(kind == "gravity" for kind, _ in labels)
+        or set(cols) != points - {datum}
+    ):
+        raise ValueError("Inconsistent network gravity parameters or datum")
     incidence = np.zeros((len(data["rows"]), len(labels)))
     for i, key in enumerate(data["observations"].ids):
         a, b = data["rows"][key]["samples"]
@@ -211,19 +223,29 @@ def _endpoints(data):
 
 def _check_map(data, operator):
     """Confirm values and signed responses, including shared unknown errors."""
-    values = data["parents"].values.to(u.uGal)
+    original = data["parents"].values
+    values = original.to(u.uGal)
     result = data["observations"].values.to(u.uGal)
     g = values.nominal.magnitude
     if data["reduction"]["kind"] == "network":
         operator, g = _network_operator(data, g)
         incidence, beta = _endpoints(data)
         _linear_check(incidence, beta.nominal.magnitude, beta, result)
-        _linear_check(operator, g, values, result, incidence, beta)
+        conversion = 0
+        if original.nominal.units != u.uGal:
+            # Both unit scalings and their factors round at the scale of
+            # the full reading, before removing the instrument zero.
+            conversion = (
+                4
+                * np.finfo(float).eps
+                * (abs(operator) @ abs(values.nominal.magnitude))
+            )
+        _linear_check(operator, g, values, result, incidence, beta, conversion)
     else:
         _linear_check(operator, g, values, result)
 
 
-def _linear_check(operator, g, values, result, incidence=None, beta=None):
+def _linear_check(operator, g, values, result, incidence=None, beta=None, conversion=0):
     # Account for rounding in the individual fitted endpoints before
     # differencing. Their responses can be large even when the combined
     # reading coefficient cancels to nearly zero.
@@ -233,7 +255,9 @@ def _linear_check(operator, g, values, result, incidence=None, beta=None):
     if incidence is not None:
         scale += abs(incidence) @ abs(beta.nominal.magnitude)
         extra = beta.responses
-    if not np.all(np.abs(operator @ g - result.nominal.magnitude) <= eps * scale):
+    if not np.all(
+        np.abs(operator @ g - result.nominal.magnitude) <= eps * scale + conversion
+    ):
         raise ValueError("Gravity disagrees with its reduction")
     inputs = values.responses
     outputs = result.responses
@@ -280,8 +304,6 @@ def _read(data, seen, marks, tide, basis):
 
     # Scope local point labels to one file by its first unique output ID.
     prefix = f"{len(obs.ids[0])}:{obs.ids[0]}:"
-    order = parents.ids if kind == "occupations" else tuple(samples)
-    sites = {prefix + _label(k): _site(samples[k], marks) for k in order}
     ancestry = (
         _occupations(data, seen) if kind == "occupations" else _network(data, seen)
     )
@@ -293,6 +315,16 @@ def _read(data, seen, marks, tide, basis):
         keys = tuple(prefix + _label(k) for k in row["samples"])
         rows[key] = GravityRow(row["kind"], keys, row["weights"], ancestry[key])
 
+    # Storage may sort mapping keys. Network parent IDs identify readings,
+    # so take distinct endpoints in the directed observation sequence.
+    order = parents.ids
+    if kind == "network":
+        order = tuple(
+            dict.fromkeys(k for key in obs.ids for k in data["rows"][key]["samples"])
+        )
+    if set(order) != set(samples):
+        raise ValueError("Missing or unused gravity samples")
+    sites = {prefix + _label(k): _site(samples[k], marks) for k in order}
     block = GravityObservations(
         FieldSites(sites), obs, rows, tide, basis, observable=data["observable"]
     )
@@ -323,9 +355,12 @@ def read_gravity(paths, *, tide_system, correction_basis):
     -------
     GravityObservations
         Downward values in µGal, dated positions and signed operators.
-        Each file has its own evaluation IDs. Shared source definitions
+        Each file has its own evaluation IDs. Sites follow occupation
+        parent order or the first occurrence of each network endpoint
+        in observation order, start before end. Shared source definitions
         are checked across files. No correction, frame transformation,
-        gravity datum or height direction is inferred.
+        gravity datum or height direction is inferred. The observable
+        remains gravity magnitude throughout.
 
     Raises
     ------
