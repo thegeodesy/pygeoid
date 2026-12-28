@@ -1,5 +1,8 @@
 """Independent controls for real harmonics, signed residuals and EGM96."""
 
+from dataclasses import replace
+from pathlib import Path
+
 import numpy as np
 import pytest
 from thegeodesy import u
@@ -116,4 +119,61 @@ def test_egm96_axis_from_zonal_and_order_one_sums(egm96, degree):
     )
     np.testing.assert_allclose(
         result.field.potential.magnitude, v.sum(axis=1), atol=2e-7, rtol=0
+    )
+
+
+def test_egm96_at_survey_rows(egm96):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.geometry import paired_sites
+    from thegeodesy.gravity import GRS80
+    from thegeodesy.metrology import Quantity
+    from thegeodesy.referencing import Epoch
+
+    from pygeoid.fields import (
+        FieldSites,
+        GravityRow,
+        GravityObservations,
+        compare_gravity,
+    )
+
+    table = np.genfromtxt(
+        Path(__file__).parent / "data/icgem_test_data.csv", names=True, delimiter=","
+    )[:3]
+    # Synthetic epoch and frame label for a static ICGEM calculation.
+    points = paired_sites(
+        ["a", "b", "c"],
+        table["latitude"] * u.deg,
+        table["longitude"] * u.deg,
+        np.zeros(3) * u.m,
+        ellipsoid=GRS80.surface,
+        frame="control",
+        epoch=Epoch(2451545, scale="tt"),
+    )
+    sites = FieldSites(dict(zip(("A", "B", "C"), points, strict=True)))
+    rows = {
+        "station": GravityRow("absolute", ("B",), (1,), ("b",)),
+        "tie": GravityRow("difference", ("C", "A"), (-1, 1), ("c", "a")),
+        "mean": GravityRow("mean", ("A", "B", "C"), (0.25, 0.25, 0.5), ("a", "b", "c")),
+    }
+    a, b, c = table["gravity_ell"]
+    values = Quantity.exact([b, a - c, (a + b + 2 * c) / 4] * u.mGal)
+    data = GravityObservations(
+        sites,
+        ObservationVector(tuple(rows), values),
+        rows,
+        "tide-free",
+        "ICGEM",
+        observable="gravity-magnitude",
+    )
+    result = compare_gravity(
+        data,
+        replace(egm96, frame="control"),
+        omega=GRS80.omega,
+        correction_basis="ICGEM",
+    )
+
+    # Two endpoints can each round by half a unit in the last tabulated
+    # mGal digit, with further binary64 rounding in the synthesis.
+    np.testing.assert_allclose(
+        result.residuals.values.nominal.m_as(u.uGal), 0, atol=2e-5, rtol=0
     )
