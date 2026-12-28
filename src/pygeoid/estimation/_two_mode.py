@@ -31,7 +31,11 @@ def _background(data, background):
         background = ObservationVector(
             data.sites.ids, background.to(u.uGal) * np.ones(len(data.sites.ids))
         )
-    return data.apply(background).values
+    else:
+        background = ObservationVector(
+            background.ids, background.values.to(u.uGal), background.mask
+        )
+    return data.operator.apply(background).values
 
 
 def _whitening(values):
@@ -238,13 +242,12 @@ def fit_two_mode_gravity(data, *, body, radius, background):
     q, p = _basis(data.sites, radius_m)
     q2 = q * q
     q4 = q2 * q2
-    operator = data.matrix
-    columns = []
-    for term in (q2, q4 * p):
-        x = operator @ term.nominal.magnitude
-        columns.append(propagate(x * u.dimensionless, (term, operator)))
+    columns = [
+        data.operator.apply(ObservationVector(data.sites.ids, term)).values
+        for term in (q2, q4 * p)
+    ]
     design = np.column_stack([col.nominal.magnitude for col in columns])
-    scales = abs(operator) @ np.column_stack(
+    scales = abs(data.operator.matrix) @ np.column_stack(
         [q2.nominal.magnitude, q4.nominal.magnitude]
     )
     beta, gain, inverse, weighted, cost = _solve(

@@ -155,7 +155,7 @@ def compare_gravity(
         block_size=block_size,
     )
     samples = ObservationVector(data.sites.ids, field.magnitude.to(u.uGal))
-    prediction = data.apply(samples)
+    prediction = data.operator.apply(samples)
     obs = data.observations
     residuals = ObservationVector(obs.ids, obs.values - prediction.values)
     return GravityComparison(data, model, omega, field, samples, prediction, residuals)

@@ -1,18 +1,13 @@
 """Linear observation operators for gravity at distinct dated samples."""
 
 from collections.abc import Mapping, Set
-from dataclasses import dataclass
-from math import fsum, isfinite
-from numbers import Real
-from types import MappingProxyType
+from dataclasses import dataclass, field
 
-import numpy as np
-from scipy.sparse import csr_matrix
 from thegeodesy import u
+from thegeodesy.analysis import ObservationOperator, ObservationRow
 from thegeodesy.conventions import tide_system
 from thegeodesy.data import ObservationVector
 from thegeodesy.fields import FieldSites
-from thegeodesy.metrology import Quantity, propagate
 
 
 def _ids(items):
@@ -27,7 +22,7 @@ def _ids(items):
 
 
 @dataclass(frozen=True, slots=True)
-class GravityRow:
+class GravityRow(ObservationRow):
     """One observation of downward gravity at one or more evaluation sites.
 
     Parameters
@@ -51,42 +46,36 @@ class GravityRow:
     (-1.0, 1.0)
     """
 
-    kind: str
-    samples: tuple[str, ...]
-    weights: tuple[float, ...]
     parents: tuple[str, ...]
 
     def __post_init__(self):
-        samples = _ids(self.samples)
-        if isinstance(self.weights, Mapping | Set | str):
-            raise TypeError("Supply ordered weights")
-        weights = tuple(self.weights)
-        if len(weights) != len(samples) or any(
-            isinstance(x, bool) or not isinstance(x, Real) or not isfinite(x)
-            for x in weights
-        ):
-            raise ValueError("Supply a finite weight for each sample")
-        weights = tuple(map(float, weights))
-        if self.kind == "mean":
-            if fsum(weights) != 1:
-                raise ValueError("Mean weights must sum to one")
-        elif weights != {"absolute": (1.0,), "difference": (-1.0, 1.0)}.get(self.kind):
-            raise ValueError("Invalid gravity kind, weights or direction")
-        object.__setattr__(self, "samples", samples)
-        object.__setattr__(self, "weights", weights)
+        ObservationRow.__post_init__(self)
         object.__setattr__(self, "parents", _ids(self.parents))
 
-    def _apply(self, q):
-        if self.kind == "absolute":
-            return q[0]
-        if self.kind == "difference":
-            return q[1] - q[0]
-        # Centre before summing for unit gain on common signed responses.
-        delta = q - q[0]
-        change = fsum(
-            w * v for w, v in zip(self.weights, delta.nominal.magnitude, strict=True)
-        )
-        return q[0] + propagate(change * u.uGal, (delta, np.asarray([self.weights])))
+    @classmethod
+    def mean(cls, terms, *, parents):
+        """Construct a weighted mean with explicit gravity ancestry.
+
+        Parameters
+        ----------
+        terms : mapping of str to float
+            Signed weights keyed by evaluation ID. Totals within 1e-14
+            of one are normalised before storage.
+        parents : sequence of str
+            Distinct identifiers of the contributing observations.
+
+        Returns
+        -------
+        GravityRow
+            Normalised site response with the ordered parent identifiers.
+
+        Raises
+        ------
+        TypeError, ValueError
+            For invalid weighting or missing or repeated identifiers.
+        """
+        row = ObservationRow.mean(terms)
+        return cls(row.kind, row.samples, row.weights, parents)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -102,6 +91,11 @@ class GravityObservations:
         on construction. Every supplied row is active.
     rows : mapping of str to GravityRow
         One response per observation ID, using all and only the sites.
+        The resulting ``operator`` maps site samples to observation order.
+        Its sparse matrix acts on nominal design columns. Use
+        ``operator.apply`` for measurements with signed shared responses.
+        Supply downward gravity in the same tide and correction conventions.
+        The operator preserves the supplied unit.
     tide_system, correction_basis : str
         Permanent tide convention and declared physical reduction. No
         further correction or conversion between tide systems is made.
@@ -118,6 +112,7 @@ class GravityObservations:
     tide_system: str
     correction_basis: str
     observable: str | None = None
+    operator: ObservationOperator = field(init=False, repr=False)
 
     def __post_init__(self):
         obs = self.observations
@@ -130,8 +125,7 @@ class GravityObservations:
         rows = {key: self.rows[key] for key in obs.ids}
         if not all(isinstance(r, GravityRow) for r in rows.values()):
             raise TypeError("Expected gravity rows")
-        if {k for r in rows.values() for k in r.samples} != set(self.sites.ids):
-            raise ValueError("Check field samples against gravity rows")
+        operator = ObservationOperator(self.sites.ids, rows)
         tide = tide_system(self.tide_system)
         if tide not in ("zero-tide", "mean-tide", "tide-free"):
             raise ValueError("Specify a recognised tide system")
@@ -142,55 +136,8 @@ class GravityObservations:
         ):
             raise ValueError("Expected gravity magnitude")
         object.__setattr__(self, "tide_system", tide)
-        object.__setattr__(self, "rows", MappingProxyType(rows))
+        object.__setattr__(self, "operator", operator)
+        object.__setattr__(self, "rows", operator.rows)
         object.__setattr__(
             self, "observations", ObservationVector(obs.ids, obs.values.to(u.uGal))
         )
-
-    @property
-    def matrix(self):
-        """Detached sparse design multiplier in observation and site order."""
-        index = {key: j for j, key in enumerate(self.sites.ids)}
-        weights, columns, pointers = [], [], [0]
-        for row in self.rows.values():
-            weights.extend(row.weights)
-            columns.extend(index[k] for k in row.samples)
-            pointers.append(len(weights))
-        return csr_matrix(
-            (weights, columns, pointers), shape=(len(self.rows), len(index))
-        )
-
-    def apply(self, downward):
-        """Reduce field values and their signed uncertainty at the dated sites.
-
-        Parameters
-        ----------
-        downward : ObservationVector
-            One downward acceleration per site in exact evaluation order.
-            The field must use the same direction, tide system and physical
-            reductions as the observations.
-
-        Returns
-        -------
-        ObservationVector
-            Modelled values in µGal, in observation order. Subtraction from
-            the measurements preserves covariance with shared model inputs.
-
-        Raises
-        ------
-        ValueError
-            For masked, missing or reordered field samples.
-        """
-        if (
-            not isinstance(downward, ObservationVector)
-            or downward.ids != self.sites.ids
-            or any(downward.mask)
-        ):
-            raise ValueError("Expected unmasked gravity in site order")
-        index = {key: i for i, key in enumerate(downward.ids)}
-        values = downward.values.to(u.uGal)
-        result = Quantity.stack(
-            row._apply(values[[index[k] for k in row.samples]])
-            for row in self.rows.values()
-        )
-        return ObservationVector(self.observations.ids, result)

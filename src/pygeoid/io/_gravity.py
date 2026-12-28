@@ -296,7 +296,7 @@ def _read(data, seen, marks, tide, basis):
     block = GravityObservations(
         FieldSites(sites), obs, rows, tide, basis, observable=data["observable"]
     )
-    _check_map(data, block.matrix)
+    _check_map(data, block.operator.matrix)
     return block
 
 
