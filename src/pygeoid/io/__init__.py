@@ -11,6 +11,7 @@ from ._catalogue import (
 )
 from ._colorado import ColoradoLand, GravDMS05, read_colorado_land, read_gravd_ms05
 from ._gravity import read_gravity
+from ._icgem import read_icgem
 
 __all__ = [
     "Collection",
@@ -24,5 +25,6 @@ __all__ = [
     "read_colorado_land",
     "read_gravd_ms05",
     "read_gravity",
+    "read_icgem",
     "verify_datasets",
 ]
