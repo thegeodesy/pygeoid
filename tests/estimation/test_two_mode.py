@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 from scipy.sparse import csr_matrix
-from thegeodesy import u
+from thegeodesy import analysis, u
 from thegeodesy.data import ObservationVector
 from thegeodesy.fields import FieldSites
 from thegeodesy.geometry import Ellipsoid, Position, Site
@@ -103,6 +103,54 @@ def test_projected_covariance_and_holdout():
     )
     single = result.predict(FieldSites({"one": point(45)}))
     assert_allclose(single.inward.values.nominal.m_as(u.uGal), [8], rtol=0, atol=2e-12)
+
+
+def test_correlated_misfit_and_signed_residuals():
+    # w = (2, -3, 1) is orthogonal to both columns of the surface
+    # design. With C = diag(1, 4, 9) + 4·11ᵀ, the residual Cw adds
+    # (2, -12, 9) µGal to the field, giving chi-square wᵀCw = 49.
+    zero = Quantity(0 * u.uGal, uncertainty=2)
+    data = observations(Quantity([-2, -10, 23] * u.uGal, uncertainty=[1, 2, 3]) + zero)
+
+    result = fit(data)
+
+    # Allow rounding in the spherical coordinates and the two-column solve.
+    assert_allclose(
+        result.coefficients.nominal.m_as(u.uGal), [4, 16], rtol=0, atol=2e-12
+    )
+    assert_allclose(result.chi_square, 49, rtol=0, atol=2e-12)
+    assert result.residuals.ids == data.observations.ids
+    residuals = result.residuals.values
+    expected = np.array([2, -12, 9])
+    assert_allclose(residuals.nominal.m_as(u.uGal), expected, rtol=0, atol=2e-12)
+    # The rank-one residual map is (Cw) wᵀ / (wᵀCw).
+    assert_allclose(
+        residuals.covariance(data.observations.values).m_as(u.uGal**2),
+        np.outer(expected, expected) / 49,
+        rtol=0,
+        atol=2e-12,
+    )
+
+
+def test_shared_adjustment_uses_background_reduced_gravity(monkeypatch):
+    background = Quantity(1 * u.mGal, uncertainty=0.01)
+    signal = Quantity([-4, 2, 14] * u.uGal, uncertainty=1)
+    data = observations(signal + background)
+    adjust = analysis.adjust_linear
+
+    def shift(design, values, covariance, **kwargs):
+        # A shared background cancels in both the values and the covariance.
+        assert_allclose(values, [-4, 2, 14], rtol=0, atol=2e-12)
+        assert_allclose(covariance, np.eye(3), rtol=0, atol=2e-14)
+        return adjust(design, values + 3, covariance, **kwargs)
+
+    monkeypatch.setattr(analysis, "adjust_linear", shift)
+    result = fit(data, background)
+
+    # A 3 µGal shift changes only the monopole at the common radius.
+    assert_allclose(
+        result.coefficients.nominal.m_as(u.uGal), [7, 16], rtol=0, atol=2e-12
+    )
 
 
 def test_potential_radial_derivative_and_pole():

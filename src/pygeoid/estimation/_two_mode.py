@@ -3,8 +3,7 @@
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.linalg import solve_triangular
-from thegeodesy import u
+from thegeodesy import analysis, u
 from thegeodesy.data import ObservationVector
 from thegeodesy.fields import FieldSites
 from thegeodesy.gravity import RadialGravity
@@ -36,46 +35,6 @@ def _background(data, background):
             background.ids, background.values.to(u.uGal), background.mask
         )
     return data.operator.apply(background).values
-
-
-def _whitening(values):
-    if values.uncertainty.missing:
-        raise ValueError("Unresolved gravity uncertainty")
-    cov = values.covariance(values).m_as(u.uGal**2)
-    std = np.sqrt(np.diag(cov))
-    if not np.isfinite(cov).all() or np.any(std <= 0):
-        raise ValueError("Expected positive definite gravity covariance")
-    corr = cov / std[:, None] / std
-    eig = np.linalg.eigvalsh(corr)
-    if eig[0] <= np.finfo(float).eps * len(std) * eig[-1]:
-        raise ValueError("Singular gravity covariance")
-    return std[:, None] * np.linalg.cholesky(corr)
-
-
-def _decompose(design, scales):
-    if np.any(scales <= 0) or not np.isfinite(scales).all():
-        raise ValueError("Degenerate gravity design")
-    left, singular, right = np.linalg.svd(design / scales, full_matrices=False)
-    cutoff = 32 * np.finfo(float).eps * max(design.shape) * max(1.0, singular[0])
-    if len(singular) != 2 or singular[-1] <= cutoff:
-        raise ValueError("Gravity design has insufficient rank for two modes")
-    return left, singular, right
-
-
-def _solve(design, envelope, lower, y):
-    # Test geometric rank before whitening. Otherwise, correlated weights
-    # can amplify a one-ulp radius difference into an apparent datum.
-    _decompose(design, np.linalg.norm(envelope, axis=0))
-    white = solve_triangular(lower, design, lower=True)
-    scales = np.linalg.norm(white, axis=0)
-    left, singular, right = _decompose(white, scales)
-    inverse = ((right.T / singular) @ left.T) / scales[:, None]
-    gain = solve_triangular(lower.T, inverse.T, lower=False).T
-    beta = gain @ y
-    residual = y - design @ beta
-    whitened = solve_triangular(lower, residual, lower=True)
-    weighted = solve_triangular(lower.T, whitened, lower=False)
-    return beta, gain, inverse @ inverse.T, weighted, float(whitened @ whitened)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -198,9 +157,10 @@ def fit_two_mode_gravity(data, *, body, radius, background):
     contributes to the magnitude but has zero radial projection.
     With q = R/r and p = (3(z/r)² - 1)/2, the two sample columns
     are q² and q⁴p. Apply the observation operator
-    to both columns and the background. Fit by Cholesky whitening and
-    singular value decomposition using the full covariance of observed
-    minus background gravity at the supplied coordinates.
+    to both columns and the background. Use ``thegeodesy.analysis.adjust_linear``
+    with the full covariance of observed minus background gravity at
+    the supplied coordinates. Check geometric rank before whitening,
+    so roundoff in a common radius cannot establish a gravity datum.
 
     Propagate signed first-order responses of gravity and position at
     fixed weights. The fit does not adjust the station coordinates or
@@ -248,7 +208,8 @@ def fit_two_mode_gravity(data, *, body, radius, background):
         raise ValueError("Expected a positive scalar reference radius")
     radius_m = float(length)
     y = data.observations.values - _background(data, background)
-    lower = _whitening(y)
+    if y.uncertainty.missing:
+        raise ValueError("Unresolved gravity uncertainty")
 
     q, p = _basis(data.sites, radius_m)
     q2 = q * q
@@ -258,25 +219,30 @@ def fit_two_mode_gravity(data, *, body, radius, background):
         for term in (q2, q4 * p)
     ]
     design = np.column_stack([col.nominal.magnitude for col in columns])
-    scales = abs(data.operator.matrix) @ np.column_stack(
+    # Use unsigned radial envelopes before cancellation by ties or means.
+    envelope = abs(data.operator.matrix) @ np.column_stack(
         [q2.nominal.magnitude, q4.nominal.magnitude]
     )
-    beta, gain, inverse, weighted, cost = _solve(
-        design, scales, lower, y.nominal.magnitude
+    fit = analysis.adjust_linear(
+        design,
+        y.nominal.m_as(u.uGal),
+        y.covariance(y).m_as(u.uGal**2),
+        column_scales=np.linalg.norm(envelope, axis=0),
+        rcond=32 * np.finfo(float).eps * max(design.shape),
     )
 
     # Differentiate XᵀW(y-Xβ)=0 at the fitted solution. For each design
     # column j the residual term also contributes when the fit is inexact.
-    paths = [(y, gain)]
+    paths = [(y, fit.gain)]
     for j, column in enumerate(columns):
-        change = np.outer(inverse[:, j], weighted) - beta[j] * gain
-        paths.append((column, change))
-    coefficients = propagate(beta * u.uGal, *paths)
+        change = np.outer(fit.covariance[:, j], fit.weighted_residuals)
+        paths.append((column, change - fit.parameters[j] * fit.gain))
+    coefficients = propagate(fit.parameters * u.uGal, *paths)
     residuals = y - (columns[0] * coefficients[0] + columns[1] * coefficients[1])
     return TwoModeFit(
         data,
         radius_m,
         coefficients,
         ObservationVector(data.observations.ids, residuals),
-        cost,
+        fit.chi_square,
     )
