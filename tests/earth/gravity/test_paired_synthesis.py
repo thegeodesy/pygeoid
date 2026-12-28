@@ -6,8 +6,9 @@ import pytest
 
 pytest.importorskip("pyshtools")
 
+from thegeodesy.gravity import GRS80
+
 from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel, SHGravPotential
-from pygeoid.earth.gravity.normal import LevelEllipsoid
 from pygeoid.geometry import Position
 
 RADIUS = 6_371_000 * u.m
@@ -85,14 +86,44 @@ def test_radius_in_kilometres():
 
 @pytest.mark.parametrize("lat", [[25], [[25], [45]]])
 def test_height_anomaly_preserves_singleton_axes(lat):
-    ell = LevelEllipsoid("GRS80")
+    from thegeodesy import u as units
+
+    a = GRS80.a.m_as(units.m) * u.m
+    gm = GRS80.gm.m_as(units.m**3 / units.s**2) * u.m**3 / u.s**2
     coefficients = np.zeros((2, 11, 11)) * u.one
     coefficients[0, 0, 0] = 1
-    field = GlobalGravityFieldModel(coefficients, ell.gm, ell.a, ell=ell)
-    sites = Position.from_spherical(lat, 5, ell.a, ell=ell)
+    field = GlobalGravityFieldModel(coefficients, gm, a, ell=GRS80)
+    sites = Position.from_spherical(lat, 5, a)
 
     height = field.height_anomaly_ell(sites)
-    referenced = field.height_anomaly_ell(sites, ref_pot=ell.surface_potential)
+    referenced = field.height_anomaly_ell(
+        sites,
+        ref_pot=GRS80.surface_potential.m_as(units.m**2 / units.s**2) * u.m**2 / u.s**2,
+    )
 
     assert height.shape == referenced.shape == np.shape(lat)
     np.testing.assert_array_equal(height.value, referenced.value)
+
+
+def test_normal_field_uses_physical_point_across_coordinate_surfaces():
+    from thegeodesy.gravity import WGS84
+
+    from pygeoid.geometry.surfaces import Ellipsoid
+
+    coefficients = np.zeros((2, 11, 11)) * u.one
+    coefficients[0, 0, 0] = 1
+    coefficients[0, 2, 0] = -0.001 / np.sqrt(5)
+    model = GlobalGravityFieldModel(
+        coefficients, 3986005e8 * u.m**3 / u.s**2, 6378137 * u.m, ell=WGS84
+    )
+    first = Position.from_spherical([38, 56], 17, 6375000 * u.m, ell=Ellipsoid("WGS84"))
+    second = Position.from_spherical(
+        [38, 56], 17, 6375000 * u.m, ell=Ellipsoid("clrk66")
+    )
+
+    for evaluate in (
+        model.gravity_disturbance,
+        model.height_anomaly_ell,
+        model.vertical_deflection_ns,
+    ):
+        np.testing.assert_array_equal(evaluate(first).value, evaluate(second).value)
