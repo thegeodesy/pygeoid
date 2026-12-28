@@ -23,7 +23,7 @@ classifiers = [
 ]
 
 dependencies = [
-  "thegeodesy>=0.0.5",
+  "thegeodesy>=0.0.6",
   "numpy",
   "scipy",
   "pyproj",
@@ -34,8 +34,8 @@ dependencies = [
 
 [project.optional-dependencies]
 harmonics = ["pyshtools"]
-fetch = ["thegeodesy[fetch]>=0.0.5"]
-test = ["pyshtools", "pytest", "pytest-cov", "thegeodesy[fetch]>=0.0.5"]
+fetch = ["thegeodesy[fetch]>=0.0.6"]
+test = ["pyshtools", "pytest", "pytest-cov", "thegeodesy[fetch]>=0.0.6"]
 dev = ["pyshtools", "build", "check-wheel-contents", "packaging", "pre-commit", "pytest", "pytest-cov", "ruff", "twine", "uv"]
 docs = [
   "pyshtools",
