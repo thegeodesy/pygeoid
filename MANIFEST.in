@@ -6,5 +6,6 @@ recursive-include logo *
 recursive-include docs *
 prune docs/_build
 
+include src/pygeoid/earth/gravity/reduction/data/IAG_atmosphere_correction_table.txt
 include examples/colorado_table1.py
 recursive-include tests *

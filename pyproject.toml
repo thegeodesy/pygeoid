@@ -29,17 +29,13 @@ dependencies = [
   "pyproj",
   "pyerfa>=2",
   "astropy",
-  "pandas",
-  "joblib",
 ]
 
 [project.optional-dependencies]
-harmonics = ["pyshtools"]
 fetch = ["thegeodesy[fetch]>=0.0.6"]
-test = ["pyshtools", "pytest", "pytest-cov", "thegeodesy[fetch]>=0.0.6"]
-dev = ["pyshtools", "build", "check-wheel-contents", "packaging", "pre-commit", "pytest", "pytest-cov", "ruff", "twine", "uv"]
+test = ["pytest", "pytest-cov", "thegeodesy[fetch]>=0.0.6"]
+dev = ["build", "check-wheel-contents", "packaging", "pre-commit", "pytest", "pytest-cov", "ruff", "twine", "uv"]
 docs = [
-  "pyshtools",
   "sphinx>=8",
   "myst-parser",
   "sphinx-rtd-theme>=2",

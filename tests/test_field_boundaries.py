@@ -19,13 +19,15 @@ LEGACY = {
 
 def test_supported_package_roots():
     root = Path(pygeoid.__file__).parent
-    remaining = {"conventions", "earth", "geometry", "numerics"}
+    remaining = {"conventions", "earth", "geometry"}
     packages = {p.parent.name for p in root.glob("*/__init__.py")}
     assert (
         {"fields", "io", "estimation", "reductions"} <= packages <= PACKAGES | remaining
     )
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
-    assert find_spec("pygeoid.earth.gravity.normal") is None
+    for module in ("normal", "ggm", "spherical_harmonics"):
+        assert find_spec(f"pygeoid.earth.gravity.{module}") is None
+    assert not list((root / "numerics").glob("*.py"))
     for name in ("observations", "reference", "uncertainty"):
         assert find_spec(f"pygeoid.{name}") is None
 

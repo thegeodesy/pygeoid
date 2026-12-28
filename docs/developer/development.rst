@@ -22,21 +22,6 @@ local upgrades. To refresh the environment, repeat ``uv pip install --upgrade``.
 Python 3.12 through 3.15 are checked in CI; supporting older Python versions
 does not require using them for development.
 
-Native build prerequisites
---------------------------
-
-PySHTOOLS provides native code. When a wheel is unavailable for a new Python
-version, install a Fortran compiler, FFTW, BLAS/LAPACK and pkg-config before
-creating the environment. On Ubuntu::
-
-    sudo apt-get update
-    sudo apt-get install gfortran libfftw3-dev libopenblas-dev pkg-config
-
-On Arch Linux, the corresponding packages include ``gcc-fortran``, ``fftw``,
-``blas``, ``lapack`` and ``pkgconf``. CI and Read the Docs declare the Ubuntu
-build dependencies explicitly. Older Python versions may install a wheel and
-avoid this source-build step.
-
 Checks
 ------
 
