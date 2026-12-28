@@ -2,11 +2,17 @@
 
 import numpy as np
 import scipy.integrate as spi
+from scipy.special import roots_legendre
+from thegeodesy.numerics import legendre as _legendre
 
 from pygeoid.earth.gravity.integrals.stokes import StokesKernel
-from pygeoid.numerics.legendre import legendre as _legendre
 
 __all__ = ["molodensky_truncation_coefficients", "paul_coefficients"]
+
+
+def _validate_quadrature(options):
+    if options.keys() - {"epsabs", "epsrel", "limit", "points"}:
+        raise ValueError("Supply only epsabs, epsrel, limit or points for quadrature")
 
 
 def _qn_hagiwara(t, n_max):
@@ -70,8 +76,8 @@ def molodensky_truncation_coefficients(
         Default is 'hagiwara'.
 
     **kwargs
-        Keyword arguments for `scipy.intagrate.quad` if `method` is
-        'numerical'.
+        For numerical integration, pass epsabs, epsrel, limit or points
+        to `scipy.integrate.quad`.
 
     Returns
     -------
@@ -92,7 +98,7 @@ def molodensky_truncation_coefficients(
     :math:`P_n` -- Legendre polynomial, :math:`\psi` -- spherical distance.
 
     The function calculates this integral by Hagiwara's method or by
-    the numerical integration with `scipy.intagrate.quad`.
+    the numerical integration with `scipy.integrate.quad`.
 
     References
     ----------
@@ -104,6 +110,10 @@ def molodensky_truncation_coefficients(
       error coefficient. Bulletin Geodesique 50:131-135.
 
     """
+    if method not in ("hagiwara", "numerical"):
+        raise ValueError("Expected hagiwara or numerical method")
+    _validate_quadrature(kwargs)
+    spherical_distance = float(spherical_distance)
     if degree_n < 0 or not isinstance(degree_n, int):
         raise ValueError("degree_n must be non-negative integer.")
 
@@ -138,10 +148,8 @@ def molodensky_truncation_coefficients(
             t = np.cos(np.radians(spherical_distance))
             if method == "hagiwara":
                 q[2:] = _qn_hagiwara(t, degree_n)
-            elif method == "numerical":
-                q[2:] = _qn_numerical(t, degree_n, **kwargs)
             else:
-                raise ValueError("method must be `hagiwara` or `numerical`")
+                q[2:] = _qn_numerical(t, degree_n, **kwargs)
     else:
         raise ValueError("spherical_distance not in range: 0 <= psi <= 180 ")
 
@@ -173,23 +181,24 @@ def _rnk_tril_paul(r, t):
     return r
 
 
-def _rnk_tril_num(r, t):
-    for i, j in zip(*np.tril_indices_from(r)):
-        if i != j:
+def _rnk_tril_num(r, t, **kwargs):
+    degree = len(r) - 1
+    if kwargs:
+        # Retain adaptive integration when callers provide quadrature options.
+        def integrand(x, i, j):
+            p = _legendre(i, x)
+            return p[i] * p[j]
 
-            def f(x, ni, ki):
-                return _legendre(ni, x)[-1] * _legendre(ki, x)[-1]
+        kwargs.setdefault("limit", 1000)
+        for i, j in zip(*np.tril_indices_from(r), strict=True):
+            r[i, j] = spi.quad(integrand, -1, t, args=(i, j), **kwargs)[0]
+        return r
 
-            args = (i, j)
-        else:
-
-            def f(x, ni):
-                return _legendre(ni, x)[-1] ** 2
-
-            args = (i,)
-        r[i, j] = spi.quad(f, -1, t, args=args, limit=1000)[0]
-
-    return r
+    # Integrate all polynomial products on the same transformed nodes.
+    nodes, weights = roots_legendre(degree + 1)
+    half = (1 + t) / 2
+    p = _legendre(degree, half * (nodes + 1) - 1)
+    return np.tril((p * (half * weights)) @ p.T)
 
 
 def paul_coefficients(
@@ -202,8 +211,8 @@ def paul_coefficients(
 
     Parameters
     ----------
-    spherical_distance : float or array_like of floats
-        Spherical distance.
+    spherical_distance : float
+        Spherical distance in degrees from 0 to 180 inclusive.
     n,k : int
         Degrees of the coefficients. `k` by default is None,
         i.e. it is equal to `n`.
@@ -217,8 +226,16 @@ def paul_coefficients(
         Default is 'paul'.
 
     **kwargs
-        Keyword arguments for `scipy.intagrate.quad` if `method` is
-        'numerical'.
+        For 'numerical', supplying epsabs, epsrel, limit or points calls
+        `scipy.integrate.quad`. Otherwise Gauss–Legendre quadrature
+        with max(n, k) + 2 nodes integrates every polynomial product
+        exactly up to rounding (NIST DLMF 3.5.20_1).
+
+    Returns
+    -------
+    numpy.ndarray
+        Dimensionless integrals for degrees 0 through n along rows
+        and 0 through k along columns, shape (n + 1, k + 1).
 
     Notes
     -----
@@ -246,7 +263,10 @@ def paul_coefficients(
 
     """
 
-    psi = spherical_distance
+    if method not in ("paul", "numerical"):
+        raise ValueError("Expected paul or numerical method")
+    _validate_quadrature(kwargs)
+    psi = float(spherical_distance)
 
     if 0 <= psi <= 180:
         t = np.cos(np.radians(psi))
@@ -264,7 +284,7 @@ def paul_coefficients(
     if method == "paul":
         r = _rnk_tril_paul(r, t)
     elif method == "numerical":
-        r = _rnk_tril_num(r, t)
+        r = _rnk_tril_num(r, t, **kwargs)
 
     # smart symmetry
     r = r + r.T - np.diag(r.diagonal())

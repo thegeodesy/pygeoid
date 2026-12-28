@@ -32,7 +32,4 @@ For an editable checkout::
     source .venv/bin/activate
     uv pip install --upgrade -e .
 
-For Python 3.15, PySHTOOLS may need a Fortran source build; see the native
-build prerequisites in :doc:`developer/development`.
-
 See :doc:`developer/development` for testing and documentation commands.

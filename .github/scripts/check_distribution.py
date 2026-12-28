@@ -68,7 +68,11 @@ def main():
                     "from importlib.util import find_spec; "
                     "from pygeoid.io import datasets; "
                     "assert datasets() and find_spec('pooch') is None; "
-                    "from pygeoid.numerics.legendre import legendre; "
+                    "assert find_spec('pygeoid.numerics') is None; "
+                    "assert find_spec('pyshtools') is None; "
+                    "from pygeoid.earth.gravity.integrals.truncation "
+                    "import paul_coefficients; "
+                    "assert paul_coefficients(90, 2).shape == (3, 3); "
                     "from pygeoid.fields import GravityModel, evaluate_model; "
                     "from pygeoid.reductions import harmonic_reduction",
                 ],
@@ -82,7 +86,7 @@ def main():
                     "install",
                     "--python",
                     str(python),
-                    f"{artifacts[0]}[harmonics,fetch]",
+                    f"{artifacts[0]}[fetch]",
                 ],
                 check=True,
                 env=environment,

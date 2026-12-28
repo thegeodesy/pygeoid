@@ -77,16 +77,15 @@ different underlying fields, their derivatives, and derived functionals.
 Top-Level Structure
 -------------------
 
-The intended top-level package structure is::
+The intended scientific packages are::
 
     pygeoid/
-    ├── conventions/
-    ├── geometry/
-    ├── numerics/
     ├── fields/
-    ├── uncertainty/
-    ├── earth/
-    ├── reference/
-    ├── observations/
+    ├── reductions/
+    ├── bvp/
     ├── estimation/
     └── io/
+
+Harmonic coefficients, Legendre functions and synthesis belong to
+``thegeodesy.numerics``. Some existing routines still use
+``pygeoid.conventions``, ``pygeoid.geometry`` and ``pygeoid.earth``.

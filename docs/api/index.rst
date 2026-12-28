@@ -14,4 +14,3 @@ API Reference
    fields/index
    earth/index
    io/index
-   numerics/index
