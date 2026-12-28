@@ -8,12 +8,13 @@ from numpy.testing import assert_allclose
 from scipy.sparse import csr_matrix
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
+from thegeodesy.fields import FieldSites
 from thegeodesy.geometry import Ellipsoid, Position, Site
 from thegeodesy.metrology import Quantity, propagate
 from thegeodesy.referencing import Epoch
 
 from pygeoid.estimation import fit_two_mode_gravity
-from pygeoid.fields import FieldSites, GravityObservations, GravityRow
+from pygeoid.fields import GravityObservations, GravityRow
 
 R = 6371000
 K = 1e-8 * R
@@ -70,14 +71,14 @@ def test_projected_covariance_and_holdout():
         {"target": point(45), "C": point(60), "again": point(45), "A": point(0)}
     )
     prediction = result.predict(sites)
-    assert prediction.downward.ids == prediction.potential.ids == sites.ids
+    assert prediction.inward.ids == prediction.potential.ids == sites.ids
     assert_allclose(
-        prediction.downward.values.nominal.m_as(u.uGal),
+        prediction.inward.values.nominal.m_as(u.uGal),
         [8, 14, 8, -4],
         atol=2e-12,
         rtol=0,
     )
-    g = prediction.downward.values[0]
+    g = prediction.inward.values[0]
     potential = prediction.potential.values[0]
     assert_allclose(
         potential.nominal.m_as(u.m**2 / u.s**2), K * (4 + 16 / 12), rtol=0, atol=2e-14
@@ -96,9 +97,7 @@ def test_projected_covariance_and_holdout():
         atol=2e-14,
     )
     single = result.predict(FieldSites({"one": point(45)}))
-    assert_allclose(
-        single.downward.values.nominal.m_as(u.uGal), [8], rtol=0, atol=2e-12
-    )
+    assert_allclose(single.inward.values.nominal.m_as(u.uGal), [8], rtol=0, atol=2e-12)
 
 
 def test_potential_radial_derivative_and_pole():
@@ -114,7 +113,7 @@ def test_potential_radial_derivative_and_pole():
         }
     )
     out = result.predict(sites)
-    g = out.downward.values.nominal.m_as(u.uGal)
+    g = out.inward.values.nominal.m_as(u.uGal)
     v = out.potential.values.nominal.m_as(u.m**2 / u.s**2)
     assert_allclose(g[[0, 3]], 4 * 0.8**2 + 16 * 0.8**4, rtol=0, atol=2e-12)
     # 10 m gives a relative step near 1e-6 and resolvable potential differences.
@@ -187,7 +186,7 @@ def test_position_sensitivity_with_nonzero_residuals_and_a_shared_target():
     expected = (direct(10.0) - direct(-10.0)) / 20.0
     assert result.chi_square > 0
     actual = []
-    for value in (result.coefficients, pred.downward.values, pred.potential.values):
+    for value in (result.coefficients, pred.inward.values, pred.potential.values):
         actual.extend(value.covariance(h).magnitude)
     assert_allclose(actual, expected, rtol=2e-8, atol=5e-15)
 

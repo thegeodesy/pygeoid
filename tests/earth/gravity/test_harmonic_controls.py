@@ -124,15 +124,15 @@ def test_egm96_axis_from_zonal_and_order_one_sums(egm96, degree):
 
 def test_egm96_at_survey_rows(egm96):
     from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import FieldSites
     from thegeodesy.geometry import paired_sites
     from thegeodesy.gravity import GRS80
     from thegeodesy.metrology import Quantity
     from thegeodesy.referencing import Epoch
 
     from pygeoid.fields import (
-        FieldSites,
-        GravityRow,
         GravityObservations,
+        GravityRow,
         compare_gravity,
     )
 

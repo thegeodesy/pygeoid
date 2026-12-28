@@ -10,11 +10,12 @@ from thegeodesy import u
 from thegeodesy.conventions import tide_system as normalise
 from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import load_record, scientific_record
+from thegeodesy.fields import FieldSites
 from thegeodesy.metrology import Quantity, SourceRegistry
 from thegeodesy.referencing import Epoch
 from thegeodesy.referencing.stations import HeightAboveMark, StationHistory
 
-from pygeoid.fields import FieldSites, GravityObservations, GravityRow
+from pygeoid.fields import GravityObservations, GravityRow
 
 
 def _label(key):

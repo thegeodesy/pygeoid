@@ -3,12 +3,15 @@
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
+from thegeodesy.fields import FieldSites
 from thegeodesy.geometry import Ellipsoid, Position, Site, paired_sites
+from thegeodesy.gravity import monopole, radial_gravity
 from thegeodesy.metrology import Quantity
+from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch, Interval
 
 from pygeoid import u
-from pygeoid.fields import FieldSites, evaluate_monopole
+from pygeoid.fields import GravityModel, evaluate_model
 
 
 def test_evaluate_at_ordered_repeated_sites():
@@ -25,13 +28,31 @@ def test_evaluate_at_ordered_repeated_sites():
     )
     sites = FieldSites({"1": points[0], "2": points[1], "3": points[2]})
     gm = Quantity(3.6e14 * u.m**3 / u.s**2, uncertainty=3.6e6)
-    result = evaluate_monopole(sites, gm, body="test")
+    result = radial_gravity(monopole(sites, gm, body="test"))
+
+    model = GravityModel(
+        name="monopole",
+        body="test",
+        gm=gm.nominal,
+        radius=6000 * u.km,
+        tide_system=None,
+        coefficients=Harmonics([1], [0]),
+    )
+    field = evaluate_model(
+        model, [0, 30, 0] * u.deg, [90, 120, 90] * u.deg, sites.radii.nominal
+    ).field
+    assert_allclose(
+        -field.outward.magnitude, result.inward.values.nominal.magnitude, rtol=2e-15
+    )
+    assert_allclose(
+        field.potential.magnitude, result.potential.values.nominal.magnitude, rtol=2e-15
+    )
 
     assert sites.ids == ("1", "2", "3")
     assert sites.epochs == (epoch, epoch, epoch)
     assert_array_equal(result.potential.ids, sites.ids)
     radii = np.array([6000000, 6000001, 6000000])
-    gravity = result.downward.values
+    gravity = result.inward.values
     assert_allclose(gravity.nominal.m_as(u.m / u.s**2), 3.6e14 / radii**2, rtol=2e-15)
     assert_allclose(
         result.potential.values.nominal.m_as(u.m**2 / u.s**2),
@@ -45,7 +66,7 @@ def test_evaluate_at_ordered_repeated_sites():
     )
     assert (gravity[2] - gravity[0]).uncertainty.std.magnitude == 0
     with pytest.raises(ValueError, match="body"):
-        evaluate_monopole(sites, gm, body="other")
+        radial_gravity(monopole(sites, gm, body="other"))
 
 
 def test_position_uncertainty_and_coordinate_epochs():
@@ -65,7 +86,7 @@ def test_position_uncertainty_and_coordinate_epochs():
         return Site("pier", p)
 
     points = FieldSites({"early": site(t), "late": site(t + Interval(1))})
-    result = evaluate_monopole(points, 3.6e14 * u.m**3 / u.s**2, body="test")
+    result = radial_gravity(monopole(points, 3.6e14 * u.m**3 / u.s**2, body="test"))
     assert (points.epochs[1] - points.epochs[0]).nanoseconds == 1
     # dV/dr = -g and dg/dr = -2g/r. The same radial error affects both visits.
     assert_allclose(
@@ -74,7 +95,7 @@ def test_position_uncertainty_and_coordinate_epochs():
         rtol=2e-15,
     )
     assert_allclose(
-        result.downward.values.covariance(offset).m_as(u.m**2 / u.s**2),
+        result.inward.values.covariance(offset).m_as(u.m**2 / u.s**2),
         [-80 / 6e6] * 2,
         rtol=2e-15,
     )
@@ -89,8 +110,8 @@ def test_polar_radial_response_has_no_horizontal_component(sign):
     surface = Ellipsoid("sphere", "test", 6000 * u.km, 0)
     position = Position(xyz, surface, "F", Epoch(2451545, scale="tt"))
     sites = FieldSites({"pole": Site("A", position)})
-    field = evaluate_monopole(sites, 360000 * u.km**3 / u.s**2, body="test")
-    g = field.downward.values[0]
+    field = radial_gravity(monopole(sites, 360000 * u.km**3 / u.s**2, body="test"))
+    g = field.inward.values[0]
 
     assert_allclose(g.nominal.m_as(u.m / u.s**2), 10, rtol=2e-15)
     assert_allclose(
@@ -101,4 +122,4 @@ def test_polar_radial_response_has_no_horizontal_component(sign):
         FieldSites({"a": sites.points["pole"], "b": other})
     for gm in (-1 * u.m**3 / u.s**2, 2 * u.m, [1] * u.m**3 / u.s**2):
         with pytest.raises(ValueError):
-            evaluate_monopole(sites, gm, body="test")
+            radial_gravity(monopole(sites, gm, body="test"))

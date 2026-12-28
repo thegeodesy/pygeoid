@@ -96,7 +96,8 @@ def compare_gravity(
 
     Examples
     --------
-    >>> from pygeoid.fields import (FieldSites, GravityModel, GravityObservations,
+    >>> from thegeodesy.fields import FieldSites
+    >>> from pygeoid.fields import (GravityModel, GravityObservations,
     ...     GravityRow, compare_gravity)
     >>> from thegeodesy import u
     >>> from thegeodesy.data import ObservationVector

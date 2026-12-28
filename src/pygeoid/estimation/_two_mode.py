@@ -6,14 +6,16 @@ import numpy as np
 from scipy.linalg import solve_triangular
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
+from thegeodesy.fields import FieldSites
+from thegeodesy.gravity import RadialGravity
 from thegeodesy.metrology import Quantity, magnitude_in, propagate
 
-from pygeoid.fields import FieldEvaluation, FieldSites, GravityObservations
+from pygeoid.fields import GravityObservations
 
 
 def _basis(sites, radius_m):
     r = sites.radii
-    z = Quantity.stack(site.position.xyz[2] for site in sites.points.values())
+    z = sites.xyz[np.arange(2, 3 * len(sites.ids), 3)]
     s = z / r
     p = (3 * s * s - 1) / 2
     q = Quantity.exact(radius_m * u.m) / r
@@ -105,16 +107,16 @@ class TwoModeFit:
 
         Parameters
         ----------
-        sites : FieldSites
+        sites : thegeodesy.fields.FieldSites
             Ordered evaluation points in the survey frame on the same body.
             Coordinate epochs are retained. The model is time independent.
 
         Returns
         -------
-        FieldEvaluation
+        thegeodesy.gravity.RadialGravity
             Residual potential in m²/s² and inward acceleration in µGal.
             Both retain the fitted sources and target position effects.
-            Use ``potential.values.covariance(downward.values)`` on the
+            Use ``potential.values.covariance(inward.values)`` on the
             returned vectors for their cross-covariance.
 
         Raises
@@ -144,7 +146,7 @@ class TwoModeFit:
         potential = ((c * q + a * q * q2 * p / 3) * (self.radius_m * u.m)).to(
             u.m**2 / u.s**2
         )
-        return FieldEvaluation(
+        return RadialGravity(
             sites,
             ObservationVector(sites.ids, potential),
             ObservationVector(sites.ids, g.to(u.uGal)),
@@ -197,7 +199,8 @@ def fit_two_mode_gravity(data, *, body, radius, background):
 
     Examples
     --------
-    >>> from pygeoid.fields import FieldSites, GravityObservations, GravityRow
+    >>> from thegeodesy.fields import FieldSites
+    >>> from pygeoid.fields import GravityObservations, GravityRow
     >>> from pygeoid.estimation import fit_two_mode_gravity
     >>> from thegeodesy import u
     >>> from thegeodesy.geometry import Ellipsoid, Position, Site
