@@ -39,10 +39,12 @@ def transfer(url, output, *, size, full, prefix):
         expected = f"bytes 0-{len(sample) - 1}/{size}"
         if response.status == 206 and response.headers.get("Content-Range") != expected:
             raise ValueError("Unexpected provider range")
+        if b'type="password"' in sample.lower() or b"access denied" in sample.lower():
+            raise PermissionError("Provider authentication required")
         if len(sample) != min(size, 1024) or sha256(sample).hexdigest() != prefix:
             raise ValueError("Provider sample does not match registered bytes")
         if not full:
-            return
+            return sample
         with Path(output).open("wb") as stream:
             total = stream.write(sample)
             while chunk := response.read(min(65536, size + 1 - total)):
@@ -50,21 +52,42 @@ def transfer(url, output, *, size, full, prefix):
                 if total > size:
                     raise ValueError("Transfer exceeds registered size")
                 stream.write(chunk)
+            if total != size:
+                raise ValueError("Incomplete registered file")
+        return sample
 
 
-def check(item, full):
+def check(item, full, *, inspect=None):
     from pygeoid.io import fetch_datasets
 
     f = item.file
     if not full:
-        transfer(f.url, None, size=f.size, full=False, prefix=_PREFIX[f.id])
-        return
+        return transfer(f.url, None, size=f.size, full=False, prefix=_PREFIX[f.id])
 
     def bounded(url, output, pooch):
         transfer(url, output, size=f.size, full=True, prefix=_PREFIX[f.id])
 
+    import pooch
+
+    # Keep URLs and ephemeral paths out of workflow logs.
+    logger = pooch.get_logger()
+    disabled = logger.disabled
     with tempfile.TemporaryDirectory() as root:
-        fetch_datasets([(f.id, f.edition)], root=root, downloader=bounded)
+        try:
+            logger.disabled = True
+            (verified,) = fetch_datasets(
+                [(f.id, f.edition)], root=root, downloader=bounded
+            )
+        except OSError as error:
+            # The package wraps transport and digest errors for library users.
+            # Retain the original category for the scheduler's retry policy.
+            if isinstance(error.__cause__, (ValueError, OSError)):
+                raise error.__cause__ from None
+            raise
+        finally:
+            logger.disabled = disabled
+        if inspect is not None:
+            return inspect(verified.path)
 
 
 def main():
