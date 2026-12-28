@@ -1,4 +1,4 @@
-"""Independent exterior Newtonian integrals for the shared prism model."""
+"""Independent Newtonian integrals and permanent tide controls."""
 
 import numpy as np
 import pytest
@@ -66,34 +66,92 @@ def test_laplace_symmetry_and_invariants():
 
 
 def test_permanent_degree_two_potential():
-    import astropy.units as u
+    from thegeodesy.earth import permanent_tide, tide_corrections
+    from thegeodesy.fields import FieldSites
+    from thegeodesy.geometry import Ellipsoid, Position, Site
+    from thegeodesy.numerics import Harmonics
+    from thegeodesy.referencing import Epoch
 
-    from pygeoid.earth.tides.permanent import PermanentTide
-    from pygeoid.geometry import Position
+    from pygeoid.fields import GravityModel, convert_tide, evaluate_model
 
-    # The implementation leaves the abstract Cartesian differential undefined.
-    class ScalarTide(PermanentTide):
-        def _differential(self, *args, **kwargs):
-            raise NotImplementedError
+    radius = 6378137 * u.m
+    phi = [0, 30, -30, 90] * u.deg
+    sphere = Ellipsoid("sphere", "Earth", radius, 0)
+    epoch = Epoch(2451545, scale="tt")
+    unit = u.m**2 / u.s**2
 
-    t = ScalarTide(love={"l": 0.08, "h": 0.6, "k": 0.3})
-    site = Position.from_spherical([0, 30, -30, 90], 0, 6378137 * u.m)
-    # A' P2(sin phi) with A'=-1.9444 m²/s². The potential scales as r².
+    # A' P2(sin phi) at the GRS80 radius. The direct tide scales as r².
     v = np.array([0.9722, 0.24305, 0.24305, -1.9444])
-    np.testing.assert_allclose(t.potential(site).value, v, rtol=2e-15)
+    points = [(x, radius) for x in phi]
+    points.append((phi[0], 2 * radius))
+    sites = FieldSites(
+        {
+            str(i): Site(
+                str(i),
+                Position.from_spherical(
+                    latitude,
+                    0 * u.deg,
+                    r,
+                    ellipsoid=sphere,
+                    frame="Earth-fixed",
+                    epoch=epoch,
+                ),
+            )
+            for i, (latitude, r) in enumerate(points)
+        }
+    )
+    direct = permanent_tide(sites)
     np.testing.assert_allclose(
-        t.gravity(site).value, -2 * v / 6378137 * 1.1563, rtol=2e-15
+        direct.samples.rows.values.nominal.m_as(unit), [*v, 4 * v[0]], rtol=4e-15
+    )
+
+    response = tide_corrections(
+        phi,
+        radius,
+        source="tide-free",
+        target="mean-tide",
+        h2=0.6,
+        k2=0.3,
+        l2=0.08,
+        gravity=10 * u.m / u.s**2,
+        gravimetric_factor=1.1563,
+    )
+    np.testing.assert_allclose(
+        response.gravity.m_as(u.m / u.s**2), -2 * v / 6378137 * 1.1563, rtol=3e-15
     )
     north = -2.9166 * np.sqrt(3) / 2 * 0.08 / 10
     np.testing.assert_allclose(
-        t.displacement(site, gravity=10 * u.m / u.s**2).value,
-        [[0, north, -north, 0], 0.6 * v / 10],
-        rtol=2e-15,
-        atol=1e-17,
+        response.north.m_as(u.m), [0, north, -north, 0], rtol=3e-15, atol=1e-17
     )
+    np.testing.assert_allclose(response.radial.m_as(u.m), 0.6 * v / 10, rtol=3e-15)
 
-    high = Position.from_spherical(0, 0, 2 * 6378137 * u.m)
-    np.testing.assert_allclose(t.potential(high).value, 4 * v[0], rtol=2e-15)
-    # Historical deformation uses the latitude derivative. kV at the
-    # equator would be 0.29166 m²/s² with this Love number.
-    assert t.deformation_potential(site).value[0] == 0
+    # At the surface the induced potential is k₂ V, including at the
+    # equator where the latitude derivative vanishes. Test C20 independently.
+    np.testing.assert_allclose(
+        response.deformation_potential.m_as(unit), 0.3 * v, rtol=3e-15
+    )
+    model = GravityModel(
+        name="Zero",
+        body="Earth",
+        tide_system="tide-free",
+        gm=3.986004418e14 * u.m**3 / u.s**2,
+        radius=radius,
+        coefficients=Harmonics(np.zeros(6), np.zeros(6)),
+    )
+    converted = convert_tide(
+        model, "zero-tide", amplitude=-1.9444 / np.sqrt(5) * unit, k20=0.3
+    )
+    field = evaluate_model(converted, phi, 0 * u.deg, radius).harmonics.field
+    np.testing.assert_allclose(field.potential.m_as(unit), 0.3 * v, rtol=4e-15)
+
+    # Outside the surface the induced degree-two term scales as r⁻³.
+    high = evaluate_model(converted, 0 * u.deg, 0 * u.deg, (2 * radius).to(u.km))
+    expected = 0.3 * v[0] / 8
+    np.testing.assert_allclose(
+        high.harmonics.field.potential.m_as(unit), expected, rtol=4e-15
+    )
+    np.testing.assert_allclose(
+        high.harmonics.field.outward.m_as(u.m / u.s**2),
+        -3 * expected / (2 * 6378137),
+        rtol=4e-15,
+    )

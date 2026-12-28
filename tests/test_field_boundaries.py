@@ -12,7 +12,6 @@ PACKAGES = {"fields", "reductions", "bvp", "estimation", "io"}
 # Pre-existing implementations still using the legacy coordinate system.
 LEGACY = {
     "fields/integrals.py",
-    "fields/potential/base.py",
 }
 
 
@@ -25,7 +24,9 @@ def test_supported_package_roots():
     )
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
     assert find_spec("pygeoid.fields._sites") is None
-    assert find_spec("pygeoid.fields.potential.prisms") is None
+    assert find_spec("pygeoid.earth.tides.permanent") is None
+    for module in ("core", "operators", "potential"):
+        assert find_spec(f"pygeoid.fields.{module}") is None
     for module in ("centrifugal", "normal", "ggm", "spherical_harmonics"):
         assert find_spec(f"pygeoid.earth.gravity.{module}") is None
     assert not list((root / "numerics").glob("*.py"))
