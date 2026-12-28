@@ -70,9 +70,10 @@ def main():
                     "assert datasets() and find_spec('pooch') is None; "
                     "assert find_spec('pygeoid.numerics') is None; "
                     "assert find_spec('pyshtools') is None; "
-                    "from pygeoid.earth.gravity.integrals.truncation "
-                    "import paul_coefficients; "
-                    "assert paul_coefficients(90, 2).shape == (3, 3); "
+                    "from pygeoid import u; "
+                    "from pygeoid.bvp import paul_coefficients; "
+                    "assert find_spec('pygeoid.earth.gravity.integrals') is None; "
+                    "assert paul_coefficients(90 * u.deg, 2).shape == (3, 3); "
                     "from pygeoid.fields import GravityModel, evaluate_model; "
                     "from pygeoid.reductions import harmonic_reduction",
                 ],

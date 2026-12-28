@@ -31,26 +31,19 @@ Spherical-Harmonic Gravity Helpers (`pygeoid.reductions`)
 
 .. autofunction:: pygeoid.reductions.harmonic_reduction
 
-Gravity Integrals (`pygeoid.earth.gravity.integrals`)
------------------------------------------------------
+Gravity Integrals (`pygeoid.bvp`)
+---------------------------------
 
-.. automodule:: pygeoid.earth.gravity.integrals
-
-.. automodule:: pygeoid.earth.gravity.integrals.stokes
+.. automodule:: pygeoid.bvp
    :members:
-   :inherited-members:
-
-.. automodule:: pygeoid.earth.gravity.integrals.veningmeinesz
-   :members:
-   :inherited-members:
-
-.. automodule:: pygeoid.earth.gravity.integrals.truncation
-   :members:
+   :imported-members:
 
 Gravity Reduction (`pygeoid.earth.gravity.reduction`)
 -----------------------------------------------------
 
 .. automodule:: pygeoid.earth.gravity.reduction
+
+.. autofunction:: pygeoid.reductions.terrain_kernel
 
 .. automodule:: pygeoid.earth.gravity.reduction.atmosphere
    :members:
