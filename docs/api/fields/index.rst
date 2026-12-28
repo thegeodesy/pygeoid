@@ -28,17 +28,10 @@ Potential Bases (`pygeoid.fields.potential.base`)
 
 .. automodule:: pygeoid.fields.potential.base
 
-Prisms (`pygeoid.fields.potential.prisms`)
-------------------------------------------
-
-.. automodule:: pygeoid.fields.potential.prisms
-
-.. autoclass:: pygeoid.fields.potential.prisms.Prism
-   :members:
-   :inherited-members:
-
-.. autoclass:: pygeoid.fields.potential.prisms.PrismBounds
-   :members:
+Use ``thegeodesy.gravity.prism_field`` for exterior attraction. Its
+Hessian is the derivative of acceleration for positive Newtonian potential.
+This reverses the historical sign of ``Prism.hessian``. Supply the
+Cartesian components on the final array axis.
 
 Integral Bases (`pygeoid.fields.integrals`)
 -------------------------------------------
