@@ -27,6 +27,7 @@ def test_offline_inventory(monkeypatch):
         "new-zealand",
         "japan",
         "lake-superior",
+        "icgem",
     }
     assert datasets("japan") == ()
     assert len(datasets("colorado")) == 4
@@ -36,6 +37,7 @@ def test_offline_inventory(monkeypatch):
         132073480,
         36472,
         19764729,
+        5620000,
     ]
     DatasetManifest([d.file for d in datasets()])
     for d in datasets():

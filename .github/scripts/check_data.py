@@ -1,4 +1,4 @@
-"""Bounded, explicitly invoked checks for pinned public regional inputs."""
+"""Bounded, explicitly invoked checks for pinned public gravity inputs."""
 
 import argparse
 from hashlib import sha256
@@ -6,8 +6,10 @@ from time import monotonic
 
 from thegeodesy.data import probes
 
+_TRANSFER_LIMIT = 182_000_000
 # SHA-256 of the first 1024 bytes. A sample is never a full integrity check.
 _PREFIX = {
+    "icgem.egm96": ("8dae3fb9f894c018171508b0c87381a5c618cda82c8f899ebeef5fa0e26d9792"),
     "colorado.land": (
         "7163d0f9fa080fbc6a5ded1f20c10c5976edabbda4053f3d2b1c8e073aa11a24"
     ),
@@ -60,7 +62,7 @@ def main():
     parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
     selected = [d for d in datasets() if args.entry in ("all", d.file.id)]
-    if sum(d.file.size for d in selected) > 180_000_000:
+    if sum(d.file.size for d in selected) > _TRANSFER_LIMIT:
         raise ValueError("Review the total monthly transfer budget")
     errors = []
     for d in selected:

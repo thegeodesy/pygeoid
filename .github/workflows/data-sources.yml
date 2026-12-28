@@ -39,6 +39,8 @@ on:
           - "colorado.refb"
           - "colorado.gpsbm"
           - "auvergne.gravity"
+          - "icgem.static"
+          - "icgem.egm96"
 
 permissions:
   contents: read
