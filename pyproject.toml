@@ -23,6 +23,7 @@ classifiers = [
 ]
 
 dependencies = [
+  "thegeodesy>=0.0.3",
   "numpy",
   "scipy",
   "pyproj",
