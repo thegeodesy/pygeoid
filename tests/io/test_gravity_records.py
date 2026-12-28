@@ -16,8 +16,9 @@ from thegeodesy.referencing.stations import (
     StationSegment,
 )
 
-from pygeoid.models import GravityModel, GravityRow, compare_gravity
+from pygeoid.estimation import fit_two_mode_gravity
 from pygeoid.io import read_gravity
+from pygeoid.models import GravityModel, GravityRow, compare_gravity
 
 
 def read(paths):
@@ -155,6 +156,29 @@ def network():
         for i, k in enumerate("AB", 1)
     }
     return data
+
+
+@pytest.mark.parametrize("error", ["centre", "coefficient", "duplicate", "datum"])
+def test_reject_invalid_network_fit_even_when_tie_agrees(tmp_path, error):
+    data = network()
+    reduction = data["reduction"]
+    if error == "centre":
+        reduction["centres_ugal"] = ["5", "5"]
+    elif error == "coefficient":
+        reduction["coefficients"] = [[-1, True]]
+    else:
+        # Leave the last column and its signed response unaltered.
+        reading = reduction["parameters"][0]
+        reduction["parameters"] = Quantity.stack([Quantity.exact(0 * u.uGal), reading])
+        if error == "duplicate":
+            reduction["labels"] = (("gravity", "B"),) * 2
+        else:
+            reduction["datum"] = "C"
+            reduction["labels"] = (("gravity", "A"), ("gravity", "B"))
+
+    save_record(tmp_path / "tie", data)
+    with pytest.raises(ValueError, match="network"):
+        read(tmp_path / "tie")
 
 
 def test_network_direction_and_parent_decisions(tmp_path):
@@ -385,3 +409,82 @@ def test_normalised_mean_requires_distinct_parents():
     assert row.parents == ("first", "second")
     with pytest.raises(ValueError):
         GravityRow.mean(weights, parents=("same", "same"))
+
+
+def test_exchange_preserves_first_endpoint_and_parent_order(tmp_path):
+    # The instrument reference cancels in both ties. Keep B as a shared
+    # endpoint and deliberately choose different row and point orders.
+    q = Quantity([10, 20, 0] * u.uGal, uncertainty=1) + Quantity(0 * u.uGal)
+    line = network()
+    line["parents"] = ObservationVector(tuple("ABC"), q)
+    line["samples"]["C"] = sample("C")
+    line["evidence"]["C"] = dict(line["evidence"]["A"], point="C", source=("file", 3))
+    line["rows"] = {
+        key: dict(kind="difference", samples=tuple(key), weights=(-1, 1))
+        for key in ("CB", "AB")
+    }
+    line["observations"] = ObservationVector(
+        ("CB", "AB"), Quantity.stack([q[1] - q[2], q[1] - q[0]])
+    )
+    line["reduction"].update(
+        datum="B",
+        labels=(("gravity", "A"), ("gravity", "C")),
+        parameters=Quantity.stack([q[0] - q[1], q[2] - q[1]]),
+        centres_ugal=[10, 10, 10],
+        coefficients=[[0, 1, -1], [-1, 1, 0]],
+    )
+    visits = reduced()
+    visits["parents"] = visits["parents"].take(("B", "A"))
+    save_record(tmp_path / "line", line)
+    save_record(tmp_path / "visits", visits)
+
+    survey = read([tmp_path / "line", tmp_path / "visits"])
+    assert survey.observations.ids == ("CB", "AB", "line", "level")
+    assert [p.id for p in survey.sites.points.values()] == [
+        key + "-bolt/report" for key in "CBABA"
+    ]
+    assert survey.rows["CB"].parents == tuple("ABC")
+    ties = survey.observations.values[:2]
+    assert_allclose(ties.nominal.m_as(u.uGal), [20, 10])
+    assert_allclose(ties.covariance(ties).m_as(u.uGal**2), [[2, 1], [1, 2]])
+
+    # Corrections arrive in producer site order C,B,A then B,A.
+    values = Quantity.exact([10, 20, 40, 7, 3] * u.uGal) + Quantity(0 * u.uGal)
+    result = survey.operator.apply(ObservationVector(survey.sites.ids, values))
+    assert_allclose(result.values.nominal.m_as(u.uGal), [10, -20, 4, 6], atol=0, rtol=0)
+    assert not result.values[:3].uncertainty.missing
+    assert result.values[3].uncertainty.missing
+    with pytest.raises(ValueError, match="radial"):
+        fit_two_mode_gravity(
+            survey, body="Earth", radius=6371 * u.km, background=0 * u.uGal
+        )
+
+    line["samples"]["unused"] = sample("unused")
+    save_record(tmp_path / "extra", line)
+    with pytest.raises(ValueError, match="samples"):
+        read(tmp_path / "extra")
+
+
+def test_network_converts_parents_before_subtracting_instrument_zero(tmp_path):
+    line = network()
+    q = Quantity([100000, 100000.25] * u.uGal, uncertainty=1)
+    measured = q.to(u.mGal)
+    line["parents"] = ObservationVector(
+        ("A", "B"), Quantity.from_responses(measured.nominal, measured.responses)
+    )
+    difference = Quantity.stack([q[1] - q[0]])
+    line["observations"] = ObservationVector(("line",), difference)
+    line["reduction"].update(parameters=difference, centres_ugal=[100000, 100000])
+    save_record(tmp_path / "converted", line)
+
+    actual = read(tmp_path / "converted").observations.values
+    assert_allclose(actual.nominal.m_as(u.uGal), [0.25], atol=0, rtol=0)
+    assert_allclose(actual.uncertainty.std.m_as(u.uGal), [np.sqrt(2)], rtol=2e-15)
+
+    # Conversion roundoff is below 2e-10 µGal here. A 1 nGal change to
+    # one reading must still invalidate the otherwise consistent fit.
+    altered = line["parents"].values + [0, 1e-6] * u.mGal
+    line["parents"] = ObservationVector(("A", "B"), altered)
+    save_record(tmp_path / "altered", line)
+    with pytest.raises(ValueError, match="reduction"):
+        read(tmp_path / "altered")
