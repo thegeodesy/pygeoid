@@ -9,25 +9,13 @@ from scipy.sparse import csr_matrix
 from thegeodesy import u
 from thegeodesy.conventions import tide_system as normalise
 from thegeodesy.data import ObservationVector
-from thegeodesy.data.records import load_record, scientific_record
+from thegeodesy.data.records import load_record
 from thegeodesy.fields import FieldSites
 from thegeodesy.metrology import Quantity, SourceRegistry
-from thegeodesy.referencing import Epoch
-from thegeodesy.referencing.stations import HeightAboveMark, StationHistory
 
 from pygeoid.models import GravityObservations, GravityRow
 
-
-def _label(key):
-    if not isinstance(key, str) or not key or key.strip() != key:
-        raise ValueError("Invalid gravity identifier")
-    return key
-
-
-def _time(t):
-    if not isinstance(t, Epoch) or t.shape or t.scale != "utc":
-        raise ValueError("Expected a scalar UTC epoch")
-    return t
+from ._gravity_sites import _label, _reporting_sites, _time
 
 
 def _interval(start, epoch, end):
@@ -37,23 +25,6 @@ def _interval(start, epoch, end):
         or int((_time(end) - epoch).nanoseconds) < 0
     ):
         raise ValueError("Representative epoch outside observation interval")
-
-
-def _site(sample, marks):
-    history = sample["history"]
-    offset = sample["offset"]
-    if not isinstance(history, StationHistory) or not isinstance(
-        offset, HeightAboveMark
-    ):
-        raise ValueError("Expected a station history and height above a mark")
-    origin = history.at(_time(sample["epoch"]))
-    key = tuple(_label(sample[k]) for k in ("station", "point", "height_datum"))
-    signature = scientific_record(history)["sha256"]
-    if marks.setdefault(key, origin.id) != origin.id or marks.setdefault(
-        origin.id, (key, signature)
-    ) != (key, signature):
-        raise ValueError("Conflicting mark or station history")
-    return offset.locate(origin, point=f"{origin.id}/report")
 
 
 def _claim(seen, identity):
@@ -134,14 +105,6 @@ def _network(data, seen):
     for sample in data["samples"].values():
         if int((_time(sample["epoch"]) - epoch).nanoseconds) != 0:
             raise ValueError("Use a single network reporting epoch")
-        delta = sample["offset"].height - first["offset"].height
-        if (
-            sample["height_datum"] != first["height_datum"]
-            or delta.nominal.magnitude != 0
-            or delta.uncertainty.missing
-            or delta.uncertainty.std.magnitude != 0
-        ):
-            raise ValueError("Inconsistent network reporting height or datum")
     if any(row["kind"] != "difference" for row in data["rows"].values()):
         raise ValueError("A relative network supplies only differences")
     return dict.fromkeys(data["rows"], parents)
@@ -171,9 +134,7 @@ def _network_operator(data, g):
     states = {}
     for j, key in enumerate(parents.ids):
         state = data["evidence"][key]["state"]
-        if not isinstance(state, tuple) or len(state) != 3:
-            raise ValueError("Missing meter state")
-        states.setdefault(tuple(map(_label, state)), []).append(j)
+        states.setdefault(state, []).append(j)
     for cols in states.values():
         if not np.all(centres[cols] == centres[cols[0]]) or not np.allclose(
             matrix[:, cols].sum(axis=1), 0, atol=1e-10, rtol=0
@@ -324,7 +285,8 @@ def _read(data, seen, marks, tide, basis):
         )
     if set(order) != set(samples):
         raise ValueError("Missing or unused gravity samples")
-    sites = {prefix + _label(k): _site(samples[k], marks) for k in order}
+    locations = _reporting_sites(data, order, marks)
+    sites = {prefix + key: site for key, site in locations.items()}
     block = GravityObservations(
         FieldSites(sites), obs, rows, tide, basis, observable=data["observable"]
     )
@@ -345,6 +307,9 @@ def read_gravity(paths, *, tide_system, correction_basis):
         Require explicit downward gravity magnitude including centrifugal
         acceleration and additive correction signs. Files missing these
         declarations must be exported again with known conventions.
+        Include the original station histories, dated Cartesian ties and
+        reported sites. For a network include sensor and reporting offsets
+        and positions for every reading, including rejected readings.
     tide_system : {'zero-tide', 'mean-tide', 'tide-free'}
         Required permanent tide convention.
     correction_basis : str
@@ -372,8 +337,12 @@ def read_gravity(paths, *, tide_system, correction_basis):
 
     Notes
     -----
-    The checks concern the declared parents and linear reduction. They do
-    not refit trajectories or repeat a network adjustment. An absent
+    Each survey mark follows its reference velocity within one solution
+    segment. Apply target minus reference in Cartesian metres and signed
+    heights along the outward ellipsoid normal. The reconstructed sites
+    must reproduce the stored positions and signed uncertainty responses.
+    Checks use the declared parents and linear reduction without refitting
+    trajectories or repeating a network adjustment. An absent
     correction history cannot establish whether a correction was applied.
     """
     if isinstance(paths, str | PathLike):
