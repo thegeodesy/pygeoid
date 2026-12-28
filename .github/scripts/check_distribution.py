@@ -10,9 +10,9 @@ import tempfile
 from pathlib import Path
 
 
-def copy_example(repository, work, artifact):
+def copy_example(repository, work, artifact, name):
     """Run the checkout example with wheels and verify its source archive copy."""
-    relative = Path("examples/colorado_table1.py")
+    relative = Path("examples") / name
     example = (repository / relative).read_bytes()
     if artifact.name.endswith(".tar.gz"):
         with tarfile.open(artifact, "r:gz") as archive:
@@ -23,7 +23,7 @@ def copy_example(repository, work, artifact):
             with archive.extractfile(member) as stream:
                 if stream.read() != example:
                     raise ValueError("Colorado example differs in sdist")
-    (work / relative.parent).mkdir()
+    (work / relative.parent).mkdir(exist_ok=True)
     (work / relative).write_bytes(example)
 
 
@@ -97,7 +97,8 @@ def main():
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
         if args.project == "pygeoid":
-            copy_example(repository, work, artifacts[0])
+            for name in ("colorado_table1.py", "colorado_harmonics.py"):
+                copy_example(repository, work, artifacts[0], name)
         probe = (
             "from pathlib import Path; import sysconfig; "
             f"import {args.project} as package; "
