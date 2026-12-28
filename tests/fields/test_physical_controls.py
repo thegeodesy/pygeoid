@@ -1,18 +1,12 @@
-"""Physical controls independent of the legacy field hierarchy."""
+"""Independent exterior Newtonian integrals for the shared prism model."""
 
-import astropy.units as u
 import numpy as np
 import pytest
-from astropy.coordinates import CartesianRepresentation
-
-from pygeoid.earth.gravity.centrifugal import Centrifugal
-from pygeoid.earth.tides.permanent import PermanentTide
-from pygeoid.fields.potential.prisms import Prism
-from pygeoid.geometry import Position
-from pygeoid.geometry.coordinates.local import LocalCoordinates
+from thegeodesy import u
+from thegeodesy.gravity import prism_field
 
 BOUNDS = np.array([-10.0, 20.0, 1.0, 41.0, -8.0, 42.0])
-PRISM = Prism(BOUNDS * u.m, density=2670 * u.kg / u.m**3)
+DENSITY = 2670 * u.kg / u.m**3
 
 
 def integrate(bounds, site, density=2670.0, order=16):
@@ -30,56 +24,53 @@ def integrate(bounds, site, density=2670.0, order=16):
     return potential.sum(), g, h
 
 
-@pytest.mark.parametrize("site", [[-70, -65, -90], [70, 65, 90], [5, -40, 12]])
+@pytest.mark.parametrize(
+    "site", [[-70, -65, -90], [70, 65, 90], [5, -40, 12], [5, 21, 90], [20, 41, 90]]
+)
 def test_exterior_prism(site):
-    # Compare quadrature orders to resolve the much smaller mixed derivatives.
+    # Check principal arctangents over the footprint and the finite
+    # logarithmic difference on the extension of an edge.
     v, g, h = integrate(BOUNDS, site)
     for a, b in zip((v, g, h), integrate(BOUNDS, site, order=24), strict=True):
         np.testing.assert_allclose(a, b, rtol=1e-11, atol=2e-21)
 
-    point = LocalCoordinates(np.asarray(site) * u.m)
-    # Allow for cancellation between eight corner contributions.
-    np.testing.assert_allclose(PRISM.potential(point).value, v, rtol=2e-11)
+    p = prism_field(BOUNDS * u.m, np.asarray(site) * u.m, density=DENSITY)
+    np.testing.assert_allclose(p.potential.m_as(u.m**2 / u.s**2), v, rtol=2e-11)
     np.testing.assert_allclose(
-        PRISM.differential(point).d_xyz.value, g, rtol=2e-11, atol=2e-19
+        p.acceleration.m_as(u.m / u.s**2), g, rtol=2e-11, atol=2e-19
     )
-    # Historical convention is the negative of the Hessian of positive V.
-    np.testing.assert_allclose(PRISM.hessian(point).value, -h, rtol=2e-11, atol=2e-20)
+    # The Hessian differentiates the acceleration of positive potential.
+    np.testing.assert_allclose(p.hessian.m_as(u.s**-2), h, rtol=2e-11, atol=2e-20)
 
 
-@pytest.mark.parametrize("site", [[5, 21, 90], [20, 41, 90]])
-def test_exterior_prism_over_footprint(site):
-    # A valid exterior point above or below the footprint has finite
-    # positive potential and attraction towards the prism.
-    v, g, _ = integrate(BOUNDS, site)
-    assert v > 0 and g[2] < 0
-    point = LocalCoordinates(np.asarray(site) * u.m)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        actual = PRISM.potential(point).value
-        gz = PRISM.differential(point).d_z.value
-    # Isolate the historical arctan branch and log(0) defects.
-    if site[0] == 20:
-        assert np.isnan(actual)
-    else:
-        assert actual > 10 * v
-    assert gz > 0
-
-
-def test_rotation_in_mixed_units():
-    point = CartesianRepresentation([-3, 0] * u.km, [4, 0] * u.km, [8, -9] * u.km)
-    field = Centrifugal(omega=1e-4 / u.s)
-    # A 5 km distance from the axis gives 0.5*(0.5 m/s)^2.
+def test_laplace_symmetry_and_invariants():
+    axis = np.linspace(-1000, 1000, 24)
+    axis = axis[(axis < 0) | (axis > 100)]
+    grid = np.stack(np.meshgrid(axis, axis, axis), axis=-1)
+    bounds = np.array([0, 100] * 3) * u.m
+    field = prism_field(bounds, grid * u.m, density=DENSITY)
+    h = field.hessian.m_as(u.s**-2)
+    np.testing.assert_allclose(h, h.swapaxes(-1, -2), rtol=0, atol=1e-21)
+    np.testing.assert_allclose(field.invariants[0].magnitude, 0, rtol=0, atol=1e-20)
+    # The second invariant includes all three distinct mixed partials.
+    a = prism_field(bounds, [150, 275, 425] * u.m, density=DENSITY)
+    x, y, z = np.linalg.eigvalsh(a.hessian.magnitude)
     np.testing.assert_allclose(
-        field.potential(point).to_value(u.m**2 / u.s**2), [0.125, 0], rtol=1e-15
+        a.invariants[1].magnitude, x * y + x * z + y * z, rtol=1e-14
     )
-    np.testing.assert_allclose(
-        field.differential(point).d_xyz.to_value(u.m / u.s**2),
-        [[-3e-5, 0], [4e-5, 0], [0, 0]],
-        rtol=1e-15,
-    )
+    np.testing.assert_allclose(a.invariants[2].magnitude, x * y * z, rtol=2e-14)
+
+    for point in ([50, 50, 50], [100, 100, 0]):
+        with pytest.raises(ValueError, match="within"):
+            prism_field(bounds, point * u.m, density=DENSITY)
 
 
 def test_permanent_degree_two_potential():
+    import astropy.units as u
+
+    from pygeoid.earth.tides.permanent import PermanentTide
+    from pygeoid.geometry import Position
+
     # The implementation leaves the abstract Cartesian differential undefined.
     class ScalarTide(PermanentTide):
         def _differential(self, *args, **kwargs):

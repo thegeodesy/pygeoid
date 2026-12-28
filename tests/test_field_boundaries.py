@@ -13,7 +13,6 @@ PACKAGES = {"fields", "reductions", "bvp", "estimation", "io"}
 LEGACY = {
     "fields/integrals.py",
     "fields/potential/base.py",
-    "fields/potential/prisms.py",
 }
 
 
@@ -26,7 +25,8 @@ def test_supported_package_roots():
     )
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
     assert find_spec("pygeoid.fields._sites") is None
-    for module in ("normal", "ggm", "spherical_harmonics"):
+    assert find_spec("pygeoid.fields.potential.prisms") is None
+    for module in ("centrifugal", "normal", "ggm", "spherical_harmonics"):
         assert find_spec(f"pygeoid.earth.gravity.{module}") is None
     assert not list((root / "numerics").glob("*.py"))
     for name in ("observations", "reference", "uncertainty"):

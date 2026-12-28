@@ -6,12 +6,9 @@ Gravity (`pygeoid.earth.gravity`)
 Normal fields and level ellipsoids are provided by
 ``thegeodesy.gravity``. Select the normal field explicitly for reductions.
 
-Centrifugal Potential (`pygeoid.earth.gravity.centrifugal`)
------------------------------------------------------------
-
-.. autoclass:: pygeoid.earth.gravity.centrifugal.Centrifugal
-   :members:
-   :inherited-members:
+Use ``thegeodesy.gravity.centrifugal`` for rotation about the body-fixed
+z axis. Supply angular speed in radians per second. Model evaluations
+already include rotation when an angular speed is specified.
 
 Global Gravity Field Model (`pygeoid.fields`)
 ---------------------------------------------
