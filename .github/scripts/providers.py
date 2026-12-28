@@ -1,10 +1,8 @@
 """Scheduled probes of public gravity sources and original dataset editions."""
 
 import json
-import ssl
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from urllib.error import URLError
 from urllib.parse import urljoin, urlsplit
 
 import check_data
@@ -61,6 +59,12 @@ _METADATA = {
     "Japan": "https://api.japanlinkcenter.org/dois/10.57499/GSI_GRAV_2026_001",
     "japan.airborne": "https://api.japanlinkcenter.org/dois/10.57499/GSI_GRAV_2026_002",
 }
+# Keep the public DOI as the dataset identifier. Check GSI's HTTPS
+# landing page directly and require an independent JaLC registration.
+_GSI_PAGES = {
+    "Japan": "https://web1.gsi.go.jp/buturisokuchi/GSI_GRAV_2026_001.html",
+    "japan.airborne": "https://web1.gsi.go.jp/buturisokuchi/GSI_GRAV_2026_002.html",
+}
 _JAPAN = {
     "Japan": "JGSN2016 Land Gravity Data",
     "japan.airborne": "Airborne Gravity Data",
@@ -104,25 +108,33 @@ def inventory():
             capability="manual",
             budget_bytes=0,
             reason=reason,
-            gates=((4, 5),),
         )
         for key, (provider, reason) in _PENDING.items()
     }
     for key, (url, _) in _pages():
         if key in resources or key in ids:
             raise ValueError("Duplicate discovery or dataset identifier")
+        page = _GSI_PAGES.get(key, url)
+        adapter = "icgem-1" if key == "icgem.static" else "regional-2"
+        details = {}
+        if key in _GSI_PAGES:
+            if url != "https://doi.org/" + _METADATA[key].split("/dois/")[1]:
+                raise ValueError("GSI DOI and JaLC registration differ")
+            adapter = "gsi-1"
+            details = dict(doi=url, title=_JAPAN[key])
         resources[key] = Resource(
             project=PROJECT,
-            adapter="icgem-1" if key == "icgem.static" else "regional-2",
+            adapter=adapter,
             capability="discovery",
-            url=url,
+            url=page,
             reason="Catalogue route only",
-            provider=urlsplit(url).hostname,
+            provider=urlsplit(page).hostname,
             edition="discovery",
             access="public",
             metadata=_METADATA.get(key),
             budget_bytes=_PAGE_LIMIT
             * (2 if key in _METADATA or key == "icgem.static" else 1),
+            **details,
         )
     for d in entries:
         f = d.file
@@ -146,8 +158,8 @@ def inventory():
     return resources
 
 
-def release_inventories():
-    """Separate unselected editions from the installed candidate's inputs."""
+def diagnostic_inventories():
+    """Separate future editions from the registered inputs for source checks."""
     selected = inventory()
     pending = {}
     for key in _PENDING:
@@ -218,6 +230,10 @@ def _metadata(key):
         ):
             raise RuntimeError("Unexpected LINZ layer")
     else:
+        # JaLC redirects the DOI separator to a twice-encoded slash.
+        encoded = url.replace("10.57499/", "10.57499%252F")
+        if final.geturl() not in (url, encoded):
+            raise PermissionError("Unexpected JaLC registration redirect")
         record = json.loads(sample)["data"]
         if (
             record["siteId"] != "SI/GSI"
@@ -230,26 +246,17 @@ def _metadata(key):
 
 def _discovery(key, url, marker):
     """Verify a catalogue route and bind dynamic portals to dataset metadata."""
-    try:
-        final, sample = _request(url)
-    except URLError as error:
-        # A verified DOI record cannot establish access to the GSI server.
-        if (
-            key not in _JAPAN
-            or not isinstance(error.reason, ssl.SSLError)
-            or getattr(error.reason, "reason", None)
-            != "UNSAFE_LEGACY_RENEGOTIATION_DISABLED"
-        ):
-            raise
-        return {
-            "status": "access",
-            "levels": {"L1": "failed", "L2": "untested"},
-            "metrics": {
-                "primary": "tls_incompatible",
-                "registry": "JaLC",
-                "metadata_bytes": _metadata(key),
-            },
-        }
+    page = _GSI_PAGES.get(key, url)
+    final, sample = _request(page)
+    if key in _GSI_PAGES:
+        if final.geturl() != page:
+            raise PermissionError("Unexpected GSI landing page redirect")
+        links = _Links(page)
+        links.feed(sample.decode("utf-8"))
+        links.close()
+        if url not in links.urls or _JAPAN[key].encode() not in sample:
+            raise RuntimeError("Unexpected GSI dataset or DOI link")
+
     matched = (
         sample.startswith(b"%PDF-")
         if marker == "%PDF-"

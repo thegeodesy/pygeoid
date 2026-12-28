@@ -1,4 +1,4 @@
-"""Record future editions separately from the verified release inventory."""
+"""Record future editions separately from the active diagnostic inventory."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ from thegeodesy.data import monitoring
 
 
 def main():
-    selected, pending = providers.release_inventories()
+    selected, pending = providers.diagnostic_inventories()
     monitoring.validate(selected)
     for path, entries in (
         ("source-inventory.json", selected),
@@ -20,8 +20,8 @@ def main():
     for key, item in pending.items():
         print(f"{key} pending, excluded from qualification. {item['reason']}")
 
-    # The shared runner binds the exact inventory to both distributions
-    # and enforces the access and evidence policy of every selected entry.
+    # Independent diagnostics check each selected source against its
+    # registered access policy without requiring release artifacts.
     candidate = SimpleNamespace(
         PROJECT=providers.PROJECT, inventory=lambda: selected, probe=providers.probe
     )
