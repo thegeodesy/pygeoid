@@ -47,9 +47,9 @@ jobs:
           sha256sum dist/* > candidate.sha256
           wheel=(dist/*.whl)
           uv pip install "./${wheel[0]}[fetch]"
-      - run: python .github/scripts/monitor.py inventory --manifest source-inventory.json
-      - name: Qualify every source with the installed candidate
-        run: python .github/scripts/monitor.py candidate --distributions dist
+      - run: python .github/scripts/monitor.py inventory
+      - name: Qualify every selected source with the installed candidate
+        run: python .github/scripts/qualify.py candidate --distributions dist
         env:
           SOURCE_RECEIPTS: ${{ vars.SOURCE_RECEIPTS }}
           SOURCE_REVIEWS: ${{ vars.SOURCE_REVIEWS }}
@@ -65,6 +65,7 @@ jobs:
             candidate.sha256
             report.json
             source-inventory.json
+            pending-sources.json
           if-no-files-found: error
 
   publish:

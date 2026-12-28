@@ -59,6 +59,11 @@ def main():
             check=True,
             env=environment,
         )
+        shutil.copytree(
+            repository / "tests",
+            work / "tests",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
         if args.project == "pygeoid":
             subprocess.run(
                 [
@@ -69,6 +74,8 @@ def main():
                     "from pygeoid.io import datasets; "
                     "assert datasets() and find_spec('pooch') is None; "
                     "assert find_spec('pygeoid.numerics') is None; "
+                    "assert find_spec('pygeoid.geometry') is None; "
+                    "assert find_spec('gmeterpy') is None; "
                     "assert find_spec('pyshtools') is None; "
                     "from pygeoid import u; "
                     "from pygeoid.bvp import paul_coefficients; "
@@ -82,6 +89,26 @@ def main():
                 check=True,
                 env=environment,
             )
+            # Exercise the public exchange and profile APIs before installing
+            # optional data retrieval packages. Ignore the checkout and user site.
+            subprocess.run(
+                [
+                    str(python),
+                    "-I",
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-o",
+                    "addopts=",
+                    "--import-mode=importlib",
+                    "tests/io/test_gravity_records.py",
+                    "tests/models/test_profile.py",
+                    "tests/geometry/test_geometry_controls.py",
+                ],
+                cwd=work,
+                env=environment,
+                check=True,
+            )
             subprocess.run(
                 [
                     "uv",
@@ -94,12 +121,6 @@ def main():
                 check=True,
                 env=environment,
             )
-        shutil.copytree(
-            repository / "tests",
-            work / "tests",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
-        if args.project == "pygeoid":
             for name in ("colorado_table1.py", "colorado_harmonics.py"):
                 copy_example(repository, work, artifacts[0], name)
         probe = (

@@ -109,6 +109,8 @@ def inventory():
         for key, (provider, reason) in _PENDING.items()
     }
     for key, (url, _) in _pages():
+        if key in resources or key in ids:
+            raise ValueError("Duplicate discovery or dataset identifier")
         resources[key] = Resource(
             project=PROJECT,
             adapter="icgem-1" if key == "icgem.static" else "regional-2",
@@ -124,6 +126,8 @@ def inventory():
         )
     for d in entries:
         f = d.file
+        if f.id in resources:
+            raise ValueError("A selected file cannot also be pending")
         resources[f.id] = Resource(
             project=PROJECT,
             adapter="icgem-1" if d.collection == "icgem" else "regional-2",
@@ -140,6 +144,26 @@ def inventory():
             budget_bytes=f.size + 1,
         )
     return resources
+
+
+def release_inventories():
+    """Separate unselected editions from the installed candidate's inputs."""
+    selected = inventory()
+    pending = {}
+    for key in _PENDING:
+        item = selected[key]
+        # Never suppress a selected manual edition or an overdue level gate.
+        if (
+            item["edition"] != "pending"
+            or item["access"] != "manual"
+            or item["capability"] != "manual"
+            or item["url"] is not None
+            or item["sha256"] is not None
+            or "L5" in item["required"]["candidate"]
+        ):
+            raise ValueError(f"Review the edition and access policy for {key}")
+        pending[key] = selected.pop(key)
+    return selected, pending
 
 
 def _request(url):
