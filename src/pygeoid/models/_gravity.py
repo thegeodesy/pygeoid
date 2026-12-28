@@ -23,7 +23,7 @@ def _ids(items):
 
 @dataclass(frozen=True, slots=True)
 class GravityRow(ObservationRow):
-    """One observation of downward gravity at one or more evaluation sites.
+    """One gravity observation at one or more evaluation sites.
 
     Parameters
     ----------
@@ -87,23 +87,25 @@ class GravityObservations:
     sites : thegeodesy.fields.FieldSites
         Physical evaluation points at the requested epochs.
     observations : ObservationVector
-        Ordered downward values with acceleration units. Convert to µGal
+        Ordered values with acceleration units. Convert to µGal
         on construction. Every supplied row is active.
     rows : mapping of str to GravityRow
         One response per observation ID, using all and only the sites.
         The resulting ``operator`` maps site samples to observation order.
         Its sparse matrix acts on nominal design columns. Use
         ``operator.apply`` for measurements with signed shared responses.
-        Supply downward gravity in the same tide and correction conventions.
+        Use one observable, tide system and correction basis throughout.
         The operator preserves the supplied unit.
     tide_system, correction_basis : str
         Permanent tide convention and declared physical reduction. No
         further correction or conversion between tide systems is made.
-    observable : {'gravity-magnitude', None}, optional
-        Declare gravity magnitude positive down along the plumb line,
+    observable : {'gravity-magnitude', 'inward-radial-gravity', None}, optional
+        Use ``'gravity-magnitude'`` for the magnitude along the plumb line,
         including centrifugal acceleration, with additive corrections.
-        Leave unspecified for purely mathematical inputs such as residuals.
-        Physical model comparisons require the explicit declaration.
+        Use ``'inward-radial-gravity'`` for the component towards the body
+        centre or its residual against a matching radial background.
+        A declaration does not convert the measurements. Leave unspecified
+        only for mathematical operations without a physical model.
     """
 
     sites: FieldSites
@@ -132,9 +134,9 @@ class GravityObservations:
         _ids((self.correction_basis,))
         if self.observable is not None and (
             not isinstance(self.observable, str)
-            or self.observable != "gravity-magnitude"
+            or self.observable not in ("gravity-magnitude", "inward-radial-gravity")
         ):
-            raise ValueError("Expected gravity magnitude")
+            raise ValueError("Expected gravity magnitude or inward radial gravity")
         object.__setattr__(self, "tide_system", tide)
         object.__setattr__(self, "operator", operator)
         object.__setattr__(self, "rows", operator.rows)

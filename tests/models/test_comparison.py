@@ -165,6 +165,10 @@ def test_required_declarations():
     survey = data()
     with pytest.raises(ValueError, match="observable"):
         compare_gravity(replace(survey, observable=None), MODEL, **OPTIONS)
+    with pytest.raises(ValueError, match="observable"):
+        compare_gravity(
+            replace(survey, observable="inward-radial-gravity"), MODEL, **OPTIONS
+        )
     with pytest.raises(ValueError, match="magnitude"):
         replace(survey, observable="inward")
     for change in [
