@@ -1,14 +1,18 @@
 """A small static residual field with a monopole and a degree-two zonal term."""
 
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from itertools import chain
+from numbers import Integral
+from types import MappingProxyType
 
 import numpy as np
+from scipy.spatial import KDTree
 from thegeodesy import analysis, u
 from thegeodesy.data import ObservationVector
 from thegeodesy.fields import FieldSites
 from thegeodesy.gravity import RadialGravity
-from thegeodesy.metrology import Quantity, magnitude_in, propagate
+from thegeodesy.metrology import Quantity, Source, magnitude_in, propagate
 
 from pygeoid.models import GravityObservations, PotentialObservations
 
@@ -49,20 +53,84 @@ def _check_sites(reference, sites):
         raise ValueError("Use the survey frame and reference ellipsoid")
 
 
+def _check_common(data, other):
+    _check_sites(data.sites, other.sites)
+    if (
+        data.tide_system != other.tide_system
+        or data.correction_basis != other.correction_basis
+    ):
+        raise ValueError("Use a common tide system and correction basis")
+
+
 def _check_potential(data, potential):
     if not isinstance(potential, PotentialObservations):
         raise ValueError("Supply observations of gravitational potential")
-    _check_sites(data.sites, potential.sites)
-    if (
-        data.tide_system != potential.tide_system
-        or data.correction_basis != potential.correction_basis
-    ):
-        raise ValueError("Use a common tide system and correction basis")
+    _check_common(data, potential)
     if set(data.rows).intersection(potential.rows):
         raise ValueError("Repeated observation ID across gravity and potential")
-    parents = {key for row in data.rows.values() for key in row.parents}
-    if any(parents.intersection(row.parents) for row in potential.rows.values()):
+    if _evidence(data) & _evidence(potential):
         raise ValueError("Reused parent observation across gravity and potential")
+
+
+def _evidence(block):
+    return set(block.rows) | {p for row in block.rows.values() for p in row.parents}
+
+
+def _check_holdout(training, held_out):
+    if _evidence(training) & _evidence(held_out):
+        raise ValueError("Reused observation or parent in held-out data")
+    marks = {s.id for s in training.sites.points.values()}
+    if any(s.id in marks for s in held_out.sites.points.values()):
+        raise ValueError("Reused physical site in held-out data")
+
+    # Also catch a renamed site, allowing roundoff in conversion to Cartesian
+    # coordinates (about 45 nm at Earth radius).
+    xyz = training.sites.xyz.nominal.m_as(u.m).reshape(-1, 3)
+    target = held_out.sites.xyz.nominal.m_as(u.m).reshape(-1, 3)
+    limit = 32 * np.finfo(float).eps * np.linalg.norm(target, axis=1)
+    if np.any(KDTree(xyz).query(target)[0] <= limit):
+        raise ValueError("Coincident training and held-out sites")
+
+
+def _huber_inputs(y, rows, groups, cutoff, sources):
+    """Align group limits and signed Gaussian effects with the joint system."""
+    if not isinstance(groups, Mapping) or set(groups) != set(rows):
+        raise ValueError("Supply a Huber group for every observation ID")
+    groups = {key: groups[key] for key in rows}
+    parents = {}
+    for key, row in rows.items():
+        group = groups[key]
+        if isinstance(group, bool) or not (
+            isinstance(group, Integral)
+            or (isinstance(group, str) and group and group == group.strip())
+        ):
+            raise ValueError("Supply an integer or a non-blank Huber group name")
+        for parent in (key, *row.parents):
+            if parents.setdefault(parent, group) != group:
+                raise ValueError("Keep parent and related rows in one Huber group")
+
+    names = dict.fromkeys(groups.values())
+    if cutoff is None:
+        if len(names) < len(groups):
+            raise ValueError("Choose a cutoff for multi-row Huber groups")
+        cutoff = 1.345
+    elif isinstance(cutoff, Mapping):
+        if set(cutoff) != names.keys():
+            raise ValueError("Supply a cutoff for every Huber group")
+        cutoff = [cutoff[name] for name in names]
+    elif np.ndim(cutoff):
+        raise ValueError("Use a scalar or group-labelled cutoffs")
+
+    shared = None
+    if sources:
+        responses = y.responses
+        if any(
+            not isinstance(s, Source) or not s.known or s not in responses
+            for s in sources
+        ) or len(set(sources)) != len(sources):
+            raise ValueError("Supply distinct, known sources of the reduced inputs")
+        shared = np.hstack([responses[s].toarray() for s in sources])
+    return MappingProxyType(groups), cutoff, shared
 
 
 def _equations(data, background, radius_m):
@@ -105,24 +173,36 @@ class TwoModeFit:
     residuals : ObservationVector
         Observed minus background minus fitted gravity, in µGal and in
         observation order.
-    chi_square : float
+    chi_square : float or None
         Squared norm of the whitened residuals with nominal coordinates
         and fixed weights. For n rows across both blocks there are n − 2
-        residual degrees of freedom. No residual rescaling is applied.
+        residual degrees of freedom. None for a Huber fit.
     potential : PotentialObservations or None
         Potential observations used alongside gravity, if supplied.
     potential_residuals : ObservationVector or None
         Observed minus background minus fitted potential in m²/s²,
         in the order of the potential observations, if supplied.
+    huber : thegeodesy.analysis.HuberAdjustment or None
+        For a Huber fit, ``groups``, ``weights`` and ``radii`` in group order,
+        ``iterations`` and ``objective``. Numerical residuals here are in µGal,
+        first gravity, then potential divided by the reference radius.
+    huber_groups : mapping or None
+        Observation ID to group label, in joint observation order.
+    shared_sources : tuple of thegeodesy.metrology.Source
+        Trusted Gaussian sources in the order of ``huber.source_offsets``,
+        with one offset per source direction. Empty by default.
     """
 
     data: GravityObservations
     radius_m: float
     coefficients: Quantity
     residuals: ObservationVector
-    chi_square: float
+    chi_square: float | None
     potential: PotentialObservations | None = None
     potential_residuals: ObservationVector | None = None
+    huber: analysis.HuberAdjustment | None = None
+    huber_groups: Mapping[str, str | int] | None = None
+    shared_sources: tuple[Source, ...] = ()
 
     def predict(self, sites):
         """Predict the residual potential and downward radial acceleration.
@@ -167,9 +247,70 @@ class TwoModeFit:
             ObservationVector(sites.ids, g.to(u.uGal)),
         )
 
+    def prediction_errors(self, held_out, *, background):
+        """Compare a training fit with observations at held-out sites.
+
+        Parameters
+        ----------
+        held_out : GravityObservations or PotentialObservations
+            Unused observations of inward radial acceleration or gravitational
+            potential on the same field and datum, with matching conventions.
+        background : pint.Quantity, Quantity or ObservationVector
+            Background for this observable at the held-out sites, as for
+            ``fit_two_mode_gravity``.
+
+        Returns
+        -------
+        ObservationVector
+            Observed minus background minus predicted, in held-out row order
+            in µGal or m²/s². Shared measurement, background and coordinate
+            responses enter with their signs. No Huber weight is applied.
+
+        Raises
+        ------
+        ValueError
+            For incompatible conventions, reused observation, parent or site
+            IDs, or coincident nominal coordinates to roundoff.
+
+        Notes
+        -----
+        Fit anew on the training sites for each split. Exclude held-out data
+        from reductions, background estimation and tuning. Use consistent
+        physical IDs even if the mark has moved. Evaluation IDs are local.
+        Shared sources can correlate errors across splits.
+        """
+        if isinstance(held_out, GravityObservations):
+            if held_out.observable != "inward-radial-gravity":
+                raise ValueError("Supply held-out inward radial gravity")
+        elif not isinstance(held_out, PotentialObservations):
+            raise ValueError("Supply held-out gravity or potential observations")
+        _check_common(self.data, held_out)
+        _check_holdout(self.data, held_out)
+        if self.potential is not None:
+            _check_holdout(self.potential, held_out)
+
+        field = self.predict(held_out.sites)
+        signal = (
+            field.inward
+            if isinstance(held_out, GravityObservations)
+            else field.potential
+        )
+        reduced = held_out.observations.values - _background(held_out, background)
+        errors = reduced - held_out.operator.apply(signal).values
+        return ObservationVector(held_out.observations.ids, errors)
+
 
 def fit_two_mode_gravity(
-    data, *, body, radius, background, potential=None, potential_background=None
+    data,
+    *,
+    body,
+    radius,
+    background,
+    potential=None,
+    potential_background=None,
+    huber_groups=None,
+    cutoff=None,
+    shared_sources=(),
 ):
     """Fit two static modes to inward radial gravity and optional potential.
 
@@ -202,6 +343,22 @@ def fit_two_mode_gravity(
         or equivalent, as a scalar or an unmasked vector in potential
         site order. Use an explicit zero for residual observations.
         Align the potential datum first. No free offset is estimated.
+    huber_groups : mapping of str to str or int, optional
+        By default fit by generalised least squares. To use Huber estimation,
+        map every gravity and potential observation ID to a group label.
+        Group rows susceptible to the same disturbance. Keep a parent
+        observation and all rows derived from it together. Each group
+        receives one weight.
+    cutoff : float or mapping, optional
+        Positive dimensionless Huber threshold, common or keyed by group.
+        The default 1.345 applies only to single readings. For multi-row
+        groups specify thresholds for their dimension and noise model.
+    shared_sources : sequence of thegeodesy.metrology.Source, optional
+        Trusted Gaussian effects for a Huber fit. Select source identities
+        from the measurements or backgrounds, e.g. ``tuple(zero.responses)``
+        for a shared zero error. After removing their signed responses the
+        remaining covariance must be positive definite and block diagonal
+        by group. No shared effects are removed by default.
 
     Returns
     -------
@@ -210,11 +367,13 @@ def fit_two_mode_gravity(
 
     Raises
     ------
-    ValueError
+    TypeError, ValueError
         For missing or incompatible declarations, repeated evidence
         across blocks, incomplete uncertainties, singular residual input
-        covariance or insufficient rank. Differences alone at a common
-        radius cannot determine the monopole.
+        covariance, insufficient rank or undefined Huber sensitivity.
+        Differences alone at a common radius cannot determine the monopole.
+    thegeodesy.analysis.ConvergenceError
+        If the Huber weights fail to stabilise.
 
     Notes
     -----
@@ -225,15 +384,24 @@ def fit_two_mode_gravity(
     T/R = c q + a q³p/3. The inward component −∂T/∂r is c q² + a q⁴p.
     Apply each observation operator to both columns and its background.
     Divide potential residual inputs and their signed error responses by
-    the fixed R. Use ``thegeodesy.analysis.adjust_linear`` with the full
-    covariance of observed minus background values, including correlations
-    between blocks. Check geometric rank before whitening,
+    the fixed R. Both fits use the full covariance of observed minus
+    background values, including correlations between blocks.
+    Check geometric rank before whitening,
     so roundoff in a common radius cannot establish a gravity datum.
 
-    Propagate signed first-order responses of both observables and position at
-    fixed weights. The fit does not adjust the station coordinates or
-    estimate an error model. The exterior radial powers follow Barthelmes
-    (2013), equation 125, doi:10.2312/GFZ.b103-0902-26.
+    The exterior radial powers follow Barthelmes (2013), equation 125,
+    doi:10.2312/GFZ.b103-0902-26. The Huber option extends the scalar
+    weight in Duchnowski and Wyszkowska (2024), equation 17,
+    doi:10.1088/1361-6501/ad28ec, to a group Mahalanobis distance d.
+    After fitting Gaussian effects with a quadratic penalty, the group
+    weight is min(1, cutoff/d), or one at zero. Scales are external.
+    Low weight alone does not identify a faulty observation. One group
+    with no shared effects gives the least-squares estimate.
+
+    Propagate signed first-order responses of both observables and positions
+    at fixed input covariance. The Huber derivative includes the change of
+    weights, so local uncertainty requires a differentiable, identifiable
+    solution. No residual rescaling or coordinate adjustment is applied.
 
     Examples
     --------
@@ -268,6 +436,22 @@ def fit_two_mode_gravity(
     ...     background=0*u.uGal, potential=potential, potential_background=0*unit)
     >>> bool(abs(joint.potential_residuals.values.nominal.m_as(unit)[0]) < 1e-12)
     True
+
+    Fit on the surface, then check a new equatorial reading at twice R.
+
+    >>> robust = fit_two_mode_gravity(data, body="Earth", radius=6371*u.km,
+    ...     background=0*u.uGal, potential=potential, potential_background=0*unit,
+    ...     huber_groups={"E":"equator", "N":"north", "tie":"section"})
+    >>> robust.huber.weights.tolist()
+    [1.0, 1.0, 1.0]
+    >>> high = FieldSites({"H": site("high", [12742,0,0])})
+    >>> obs = ObservationVector(["H"], Quantity([0.75]*u.uGal, uncertainty=0.1))
+    >>> row = GravityRow("absolute", ("H",), (1,), ("flight",))
+    >>> check = GravityObservations(high, obs, {"H":row}, "zero tide", "residual",
+    ...                             observable="inward-radial-gravity")
+    >>> errors = robust.prediction_errors(check, background=0*u.uGal)
+    >>> errors.values.nominal.m_as(u.uGal).round(6).tolist()
+    [0.25]
     """
     if (
         not isinstance(data, GravityObservations)
@@ -304,20 +488,46 @@ def fit_two_mode_gravity(
         envelope = np.vstack((envelope, bounds))
 
     design = np.column_stack([col.nominal.magnitude for col in columns])
-    fit = analysis.adjust_linear(
-        design,
-        y.nominal.m_as(u.uGal),
-        y.covariance(y).m_as(u.uGal**2),
-        column_scales=np.linalg.norm(envelope, axis=0),
-        rcond=32 * np.finfo(float).eps * max(design.shape),
-    )
+    inputs = design, y.nominal.m_as(u.uGal), y.covariance(y).m_as(u.uGal**2)
+    geometry = {
+        "column_scales": np.linalg.norm(envelope, axis=0),
+        "rcond": 32 * np.finfo(float).eps * max(design.shape),
+    }
+    if isinstance(shared_sources, str | Mapping | Set):
+        raise TypeError("Supply an ordered sequence of shared sources")
+    sources = tuple(shared_sources)
+    if huber_groups is None:
+        if cutoff is not None or sources:
+            raise ValueError("Supply Huber groups with cutoffs or shared sources")
+        fit = analysis.adjust_linear(*inputs, **geometry)
+        chi_square, huber = fit.chi_square, None
 
-    # Differentiate XᵀW(y-Xβ)=0 at the fitted solution. For each design
-    # column j the residual term also contributes when the fit is inexact.
-    paths = [(y, fit.gain)]
-    for j, column in enumerate(columns):
-        change = np.outer(fit.covariance[:, j], fit.weighted_residuals)
-        paths.append((column, change - fit.parameters[j] * fit.gain))
+        # Differentiate XᵀW(y-Xβ)=0. Each design column contributes a
+        # residual term as well as the change in the fitted values.
+        paths = [(y, fit.gain)]
+        for j, column in enumerate(columns):
+            change = np.outer(fit.covariance[:, j], fit.weighted_residuals)
+            paths.append((column, change - fit.parameters[j] * fit.gain))
+    else:
+        rows = dict(data.rows)
+        if potential is not None:
+            rows.update(potential.rows)
+        huber_groups, cutoff, shared = _huber_inputs(
+            y, rows, huber_groups, cutoff, sources
+        )
+        fit = analysis.adjust_huber(
+            *inputs,
+            groups=tuple(huber_groups.values()),
+            cutoff=cutoff,
+            shared=shared,
+            **geometry,
+        )
+        chi_square, huber = None, fit
+        sensitivity = fit.sensitivity()
+        paths = [(y, sensitivity.gain)]
+        for j, column in enumerate(columns):
+            paths.append((column, sensitivity.design_gain(j)))
+
     coefficients = propagate(fit.parameters * u.uGal, *paths)
 
     residuals = y - (columns[0] * coefficients[0] + columns[1] * coefficients[1])
@@ -334,7 +544,10 @@ def fit_two_mode_gravity(
         radius_m,
         coefficients,
         ObservationVector(data.observations.ids, residuals),
-        fit.chi_square,
+        chi_square,
         potential,
         potential_residuals,
+        huber,
+        huber_groups,
+        sources,
     )
