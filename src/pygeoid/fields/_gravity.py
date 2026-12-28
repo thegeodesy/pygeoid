@@ -11,9 +11,8 @@ from scipy.sparse import csr_matrix
 from thegeodesy import u
 from thegeodesy.conventions import tide_system
 from thegeodesy.data import ObservationVector
+from thegeodesy.fields import FieldSites
 from thegeodesy.metrology import Quantity, propagate
-
-from ._sites import FieldSites
 
 
 def _ids(items):
@@ -96,7 +95,7 @@ class GravityObservations:
 
     Parameters
     ----------
-    sites : FieldSites
+    sites : thegeodesy.fields.FieldSites
         Physical evaluation points at the requested epochs.
     observations : ObservationVector
         Ordered downward values with acceleration units. Convert to µGal

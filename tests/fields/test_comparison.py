@@ -6,16 +6,16 @@ import numpy as np
 import pytest
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
+from thegeodesy.fields import FieldSites
 from thegeodesy.geometry import Ellipsoid, Position, Site
 from thegeodesy.metrology import Quantity
 from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch, Interval
 
 from pygeoid.fields import (
-    FieldSites,
     GravityModel,
-    GravityRow,
     GravityObservations,
+    GravityRow,
     compare_gravity,
 )
 

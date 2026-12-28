@@ -25,6 +25,7 @@ def test_supported_package_roots():
         {"fields", "io", "estimation", "reductions"} <= packages <= PACKAGES | remaining
     )
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
+    assert find_spec("pygeoid.fields._sites") is None
     for module in ("normal", "ggm", "spherical_harmonics"):
         assert find_spec(f"pygeoid.earth.gravity.{module}") is None
     assert not list((root / "numerics").glob("*.py"))
@@ -75,6 +76,7 @@ import sys
 import pygeoid.fields
 import thegeodesy
 assert pygeoid.u is thegeodesy.u
+assert not {"FieldSites","FieldEvaluation","evaluate_monopole"}.intersection(vars(pygeoid.fields))
 assert not {'gmeterpy','pandas','joblib','pyshtools','astropy'}.intersection(sys.modules)
 assert not {'pygeoid.io','pygeoid.estimation','pygeoid.bvp','pygeoid.reductions'}.intersection(sys.modules)
 """
