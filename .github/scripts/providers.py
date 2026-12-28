@@ -263,7 +263,9 @@ _CONTROLS = {
     ),
     "colorado.land": dict(gravity_mGal=979220.342, groups=137, unknown_years=32042),
     "colorado.ms05": dict(gravity_mGal=978431.7755, groups=56),
-    "colorado.refb": dict(c20=-0.484169455272e-3, degree=2190),
+    "colorado.refb": dict(
+        c00=0.0, c20=-0.484169455272e-3, s2190_1099=-0.227465233530e-20, degree=2190
+    ),
     "colorado.gpsbm": dict(groups=509, height_difference_m=-21.178),
     "auvergne.gravity": dict(west_deg=-1.0011472, gravity_m_s2=9.80457849),
 }
