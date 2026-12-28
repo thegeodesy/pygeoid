@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Diagnostic run on main. Release qualification uses the built wheel.
+        description: Source diagnostics on main, independent of publication.
         type: choice
         default: monthly
         options: [monthly, candidate]
@@ -66,11 +66,19 @@ jobs:
       - name: Check registered resources in isolation
         env:
           ENTRY: ${{ inputs.entry || 'all' }}
-        run: python .github/scripts/monitor.py "$MODE" --entry "$ENTRY"
+        run: |
+          if [ "$MODE" = candidate ] && [ "$ENTRY" = all ]; then
+            python .github/scripts/qualify.py candidate
+          else
+            python .github/scripts/monitor.py "$MODE" --entry "$ENTRY"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: sources-${{ env.MODE }}
-          path: report.json
+          path: |
+            report.json
+            source-inventory.json
+            pending-sources.json
           if-no-files-found: error
           retention-days: 90

@@ -15,8 +15,8 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import check_data
-from thegeodesy.data import monitoring as monitor
 import providers
+from thegeodesy.data import monitoring as monitor
 
 
 class Response(io.BytesIO):
@@ -43,7 +43,9 @@ class RegionalChecks(unittest.TestCase):
         )
         self.assertEqual(
             {
-                r["endpoint_sha256"]
+                sha256(r["doi"].encode()).hexdigest()
+                if "doi" in r
+                else r["endpoint_sha256"]
                 for r in resources.values()
                 if r["capability"] == "discovery"
             },
@@ -176,53 +178,81 @@ class RegionalChecks(unittest.TestCase):
                         providers.probe(key, "weekly")["levels"]["L2"], "passed"
                     )
 
-    def test_japanese_registry_is_only_partial_evidence(self):
-        error = ssl.SSLError()
-        error.reason = "UNSAFE_LEGACY_RENEGOTIATION_DISABLED"
+    def test_gsi_pages_match_dataset_and_registration(self):
+        entries = providers.inventory()
+        for key, number, title in (
+            ("Japan", "001", "JGSN2016 Land Gravity Data"),
+            ("japan.airborne", "002", "Airborne Gravity Data"),
+        ):
+            name = f"GSI_GRAV_2026_{number}"
+            doi = f"10.57499/{name}"
+            page = f"https://web1.gsi.go.jp/buturisokuchi/{name}.html"
+            registry = f"https://api.japanlinkcenter.org/dois/{doi}"
+            link = f"https://doi.org/{doi}"
+            item = entries[key]
+            self.assertEqual(item["url"], page)
+            self.assertEqual(item["provider"], "web1.gsi.go.jp")
+            self.assertEqual(item["doi"], link)
+            self.assertEqual(item["title"], title)
+            self.assertEqual(item["metadata"], registry)
+            self.assertEqual(item["endpoint_sha256"], sha256(page.encode()).hexdigest())
 
-        def record():
-            data = Response(
-                json.dumps(
-                    dict(
-                        data=dict(
-                            siteId="SI/GSI",
-                            doi="10.57499/GSI_GRAV_2026_001",
-                            title_list=[dict(title="JGSN2016 Land Gravity Data")],
-                        )
+            body = f'<td>{title}</td><a href="{link}">{name}</a>'.encode()
+            data = dict(siteId="SI/GSI", doi=doi, title_list=[dict(title=title)])
+
+            def check(html=body, record=data, target=page, response_url=registry):
+                landing = Response(html)
+                landing.geturl = lambda: target
+                metadata = Response(json.dumps(dict(data=record)).encode())
+                metadata.geturl = lambda: response_url
+                with patch(
+                    "urllib.request.OpenerDirector.open",
+                    side_effect=[landing, metadata],
+                ) as get:
+                    result = providers.probe(key, "candidate")
+                    self.assertEqual(
+                        [call.args[0].full_url for call in get.call_args_list],
+                        [page, registry],
                     )
-                ).encode()
-            )
-            data.geturl = lambda: providers._METADATA["Japan"]
-            return data
+                    return result
 
-        with patch(
-            "urllib.request.OpenerDirector.open",
-            side_effect=[URLError(error), record()],
-        ):
-            result = providers.probe("Japan", "daily")
-            self.assertEqual(result["status"], "access")
-            observed = monitor.observe(
-                "Japan", providers.inventory()["Japan"], "daily", lambda *_: result
-            )
-            self.assertEqual(observed["status"], "access")
-            self.assertEqual(observed["metrics"]["registry"], "JaLC")
-            self.assertNotIn("passed", result["levels"].values())
-        with (
-            patch(
-                "urllib.request.OpenerDirector.open",
-                side_effect=[URLError(error), record()],
-            ),
-            self.assertRaises(RuntimeError),
-        ):
-            providers.probe("japan.airborne", "daily")
-        with (
-            patch(
-                "urllib.request.OpenerDirector.open",
-                side_effect=URLError(ssl.SSLCertVerificationError()),
-            ),
-            self.assertRaises(URLError),
-        ):
-            providers.probe("Japan", "daily")
+            for destination in (
+                registry,
+                registry.replace("10.57499/", "10.57499%252F"),
+            ):
+                self.assertEqual(
+                    check(response_url=destination)["levels"],
+                    {"L1": "passed", "L2": "passed"},
+                )
+            for invalid in (
+                body.replace(b"href=", b"data-href="),
+                body.replace(link.encode(), (link + "1").encode()),
+                body.replace(title.encode(), b"Other"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    check(html=invalid)
+            for change in (
+                dict(doi=doi + "1"),
+                dict(siteId="other"),
+                dict(title_list=[]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    check(record=data | change)
+            with self.assertRaises(PermissionError):
+                check(target=page + "1")
+            with self.assertRaises(PermissionError):
+                check(response_url=registry + "1")
+
+    def test_japanese_registry_is_only_partial_evidence(self):
+        legacy = ssl.SSLError()
+        legacy.reason = "UNSAFE_LEGACY_RENEGOTIATION_DISABLED"
+        for error in (legacy, ssl.SSLCertVerificationError()):
+            with patch(
+                "urllib.request.OpenerDirector.open", side_effect=URLError(error)
+            ) as get:
+                with self.assertRaises(URLError):
+                    providers.probe("Japan", "candidate")
+                get.assert_called_once()
 
     def test_access_and_rate_limits(self):
         for code, expected in [(429, HTTPError), (403, PermissionError)]:
@@ -289,6 +319,7 @@ class RegionalChecks(unittest.TestCase):
 
 def test_changed_download_endpoint_changes_identity():
     from thegeodesy.data.monitoring import contract
+
     from pygeoid.io import datasets
 
     selected = datasets()

@@ -64,19 +64,34 @@ def test_installed_entry_points(monkeypatch):
     )
 
 
-def test_release_requires_qualified_distributions():
+def test_release_verifies_distributions_independently_of_sources():
     workflows = Path(__file__).resolve().parents[2] / "workflows"
     release = (workflows / "release.yml").read_text()
-    assert "needs: [checks, qualify]" in release
-    assert "needs: [publish, qualify]" in release
-    assert "heartbeat" not in release and "--previous" not in release
-    assert "monitor.py inventory" in release
-    assert "qualify.py candidate --distributions dist" in release
-    assert "source-inventory.json" in release and "pending-sources.json" in release
-    assert release.count("needs.qualify.outputs.manifest") == 2
-    assert "environment: source-review" in release
-    assert "SOURCE_RECEIPTS" in release and "SOURCE_REVIEWS" in release
+    assert "needs: [checks, verify]" in release
+    assert "needs: [publish, verify]" in release
+    assert release.count("needs.verify.outputs.manifest") == 2
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in release
+    assert 'binding("dist", "pygeoid")' in release
+    assert "sha256sum -c candidate.sha256" in release
+    assert release.count("if: github.event_name == 'release'") == 2
+    for source in (
+        "monitor.py",
+        "qualify.py",
+        "source-review",
+        "source-qualification",
+        "SOURCE_",
+        "data-integrity.yml",
+        "data-sources.yml",
+    ):
+        assert source not in release
     assert "continue-on-error" not in release
+
+
+def test_source_diagnostics_run_separately():
+    workflows = Path(__file__).resolve().parents[2] / "workflows"
+    integrity = (workflows / "data-integrity.yml").read_text()
+    assert "qualify.py candidate" in integrity
+    assert "source-inventory.json" in integrity and "pending-sources.json" in integrity
     assert not (workflows / "data-watchdog.yml").exists()
     assert (
         "Report overdue source checks" in (workflows / "data-sources.yml").read_text()
@@ -124,13 +139,9 @@ def test_candidate_covers_registered_sources_and_separates_pending(
     monkeypatch.setattr(providers, "probe", probe)
     for name in ("SOURCE_REVIEWS", "SOURCE_RECEIPTS"):
         monkeypatch.delenv(name, raising=False)
-    # Distribution content is checked separately against the installed wheel.
-    artifacts = {"pygeoid-1.tar.gz": "1" * 64, "pygeoid-1-py3-none-any.whl": "2" * 64}
-    bind = Mock(return_value=artifacts)
+    bind = Mock(side_effect=AssertionError("Unexpected distribution check"))
     monkeypatch.setattr(monitoring, "binding", bind)
-    monkeypatch.setattr(
-        sys, "argv", ["qualify.py", "candidate", "--distributions", "dist"]
-    )
+    monkeypatch.setattr(sys, "argv", ["qualify.py", "candidate"])
     if failure:
         with pytest.raises(SystemExit, match="Review"):
             qualify.main()
@@ -140,8 +151,8 @@ def test_candidate_covers_registered_sources_and_separates_pending(
     selected = json.loads(Path("source-inventory.json").read_text())["inventory"]
     future = json.loads(Path("pending-sources.json").read_text())["inventory"]
     report = json.loads(Path("report.json").read_text())
-    bind.assert_called_once_with(Path("dist"), "pygeoid")
-    assert report["scope"] == "release" and report["artifacts"] == artifacts
+    bind.assert_not_called()
+    assert report["scope"] == "diagnostic" and "artifacts" not in report
     assert set(selected) == files | pages == set(report["resources"])
     assert sorted(visited) == sorted((key, "candidate") for key in selected)
     assert report["inventory"] == monitoring.inventory_id(selected)
@@ -168,7 +179,7 @@ def test_pending_cannot_hide_a_selected_or_required_edition(monkeypatch):
     with monkeypatch.context() as local:
         local.setitem(providers._PENDING, "colorado.land", ("NGS", "collision"))
         with pytest.raises(ValueError, match="pending"):
-            providers.release_inventories()
+            providers.diagnostic_inventories()
 
     for field, value in (("edition", "selected"), ("required", {"candidate": ["L5"]})):
         entries = providers.inventory()
@@ -176,4 +187,4 @@ def test_pending_cannot_hide_a_selected_or_required_edition(monkeypatch):
         with monkeypatch.context() as local:
             local.setattr(providers, "inventory", lambda: entries.copy())
             with pytest.raises(ValueError, match="terrain"):
-                providers.release_inventories()
+                providers.diagnostic_inventories()
