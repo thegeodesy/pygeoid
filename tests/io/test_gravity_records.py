@@ -16,7 +16,7 @@ from thegeodesy.referencing.stations import (
     StationSegment,
 )
 
-from pygeoid.fields import GravityRow, GravityModel, compare_gravity
+from pygeoid.fields import GravityModel, GravityRow, compare_gravity
 from pygeoid.io import read_gravity
 
 
@@ -114,21 +114,21 @@ def reduced():
 def test_fixed_operator_and_model_sources(tmp_path):
     save_record(tmp_path / "rows", reduced())
     data = read(tmp_path / "rows")
-    assert_allclose(data.matrix.toarray(), [[-1, 1], [0.25, 0.75]])
+    assert_allclose(data.operator.matrix.toarray(), [[-1, 1], [0.25, 0.75]])
     zero = Quantity(0 * u.uGal)
     model = ObservationVector(
         data.sites.ids, Quantity.exact([0.003, 0.007] * u.mGal) + zero
     )
 
-    prediction = data.apply(model)
+    prediction = data.operator.apply(model)
     q = prediction.values
     assert prediction.ids == ("line", "level")
     assert_allclose(q.nominal.m_as(u.uGal), [4, 6], rtol=0, atol=1e-14)
     assert not q[0].uncertainty.missing
     assert q[1].uncertainty.missing
     assert not (q[1] - zero).uncertainty.missing
-    with pytest.raises(ValueError, match="site order"):
-        data.apply(model.take(model.ids[::-1]))
+    with pytest.raises(ValueError, match="operator order"):
+        data.operator.apply(model.take(model.ids[::-1]))
 
 
 def network():
@@ -351,3 +351,37 @@ def test_rotating_predictions_at_dated_reporting_heights(tmp_path, record):
         atol=5e-7,
         rtol=0,
     )
+
+
+def test_imported_row_cancels_shared_signed_error(tmp_path):
+    # A, B and C have gains +1, -2 and 0 on one unknown reference.
+    # The same archived row must cancel it for observations and models.
+    source = Quantity(0 * u.uGal, name="common")
+    values = source * np.array([1, -2, 0]) + [3, 7, 11] * u.uGal
+    data = absolute("A", values[0])
+    for i, key in enumerate("BC", 1):
+        record = absolute(key, values[i])
+        for label in ("samples", "evidence"):
+            data[label].update(record[label])
+    data["parents"] = ObservationVector(tuple("ABC"), values)
+    data["rows"] = {
+        "m": dict(kind="mean", samples=tuple("ABC"), weights=(0.6, 0.3, 0.1))
+    }
+    data["observations"] = ObservationVector(("m",), Quantity.exact([5] * u.uGal))
+    save_record(tmp_path / "signed", data)
+    group = read(tmp_path / "signed")
+    result = group.operator.apply(ObservationVector(group.sites.ids, values))
+
+    assert group.rows["m"].parents == ("acqA", "acqB", "acqC")
+    assert result.values.uncertainty.std.magnitude[0] == 0
+    assert_allclose(result.values.nominal.m_as(u.uGal), [5], rtol=1e-15)
+
+
+def test_normalised_mean_requires_distinct_parents():
+    weights = {"B": 0.5, "A": 0.500000000000009}
+    row = GravityRow.mean(weights, parents=["first", "second"])
+    assert row.samples == ("B", "A")
+    assert sum(row.weights) == 1.0
+    assert row.parents == ("first", "second")
+    with pytest.raises(ValueError):
+        GravityRow.mean(weights, parents=("same", "same"))
