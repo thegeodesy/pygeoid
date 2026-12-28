@@ -23,6 +23,7 @@ def test_supported_package_roots():
     packages = {p.parent.name for p in root.glob("*/__init__.py")}
     assert {"fields", "io", "estimation"} <= packages <= PACKAGES | remaining
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
+    assert find_spec("pygeoid.earth.gravity.normal") is None
     for name in ("observations", "reference", "uncertainty"):
         assert find_spec(f"pygeoid.{name}") is None
 
