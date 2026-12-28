@@ -106,6 +106,11 @@ class GravityObservations:
     tide_system, correction_basis : str
         Permanent tide convention and declared physical reduction. No
         further correction or conversion between tide systems is made.
+    observable : {'gravity-magnitude', None}, optional
+        Declare gravity magnitude positive down along the plumb line,
+        including centrifugal acceleration, with additive corrections.
+        Leave unspecified for purely mathematical inputs such as residuals.
+        Physical model comparisons require the explicit declaration.
     """
 
     sites: FieldSites
@@ -113,6 +118,7 @@ class GravityObservations:
     rows: Mapping[str, GravityRow]
     tide_system: str
     correction_basis: str
+    observable: str | None = None
 
     def __post_init__(self):
         obs = self.observations
@@ -131,6 +137,11 @@ class GravityObservations:
         if tide not in ("zero-tide", "mean-tide", "tide-free"):
             raise ValueError("Specify a recognised tide system")
         _ids((self.correction_basis,))
+        if self.observable is not None and (
+            not isinstance(self.observable, str)
+            or self.observable != "gravity-magnitude"
+        ):
+            raise ValueError("Expected gravity magnitude")
         object.__setattr__(self, "tide_system", tide)
         object.__setattr__(self, "rows", MappingProxyType(rows))
         object.__setattr__(

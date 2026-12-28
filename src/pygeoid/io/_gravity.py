@@ -249,13 +249,24 @@ def _linear_check(operator, g, values, result, incidence=None, beta=None):
 
 
 def _read(data, seen, marks, tide, basis):
+    required = {
+        "schema": "gravity-observations/1",
+        "observable": "gravity-magnitude",
+        "direction": "downward",
+        "centrifugal": "included",
+        "correction_sign": "additive",
+        "correction_basis": basis,
+    }
     if (
-        data["schema"] != "gravity-observations/1"
-        or data["direction"] != "downward"
+        any(
+            not isinstance(data.get(k), str) or data[k] != v
+            for k, v in required.items()
+        )
         or normalise(data["tide_system"]) != tide
-        or data["correction_basis"] != basis
     ):
-        raise ValueError("Incompatible gravity schema, direction or conventions")
+        raise ValueError(
+            "Incompatible gravity schema, observable, direction or conventions"
+        )
     obs, parents = data["observations"], data["parents"]
     if not all(
         isinstance(v, ObservationVector) and not any(v.mask) for v in (obs, parents)
@@ -281,7 +292,9 @@ def _read(data, seen, marks, tide, basis):
         keys = tuple(prefix + _label(k) for k in row["samples"])
         rows[key] = GravityRow(row["kind"], keys, row["weights"], ancestry[key])
 
-    block = GravityObservations(FieldSites(sites), obs, rows, tide, basis)
+    block = GravityObservations(
+        FieldSites(sites), obs, rows, tide, basis, observable=data["observable"]
+    )
     _check_map(data, block.matrix)
     return block
 
@@ -296,6 +309,9 @@ def read_gravity(paths, *, tide_system, correction_basis):
         `thegeodesy.data.records.save_record`. File and observation order
         determine the result order. Supply each acquisition once. Several
         reductions of common parents must be in the same record.
+        Require explicit downward gravity magnitude including centrifugal
+        acceleration and additive correction signs. Files missing these
+        declarations must be exported again with known conventions.
     tide_system : {'zero-tide', 'mean-tide', 'tide-free'}
         Required permanent tide convention.
     correction_basis : str
@@ -347,4 +363,6 @@ def read_gravity(paths, *, tide_system, correction_basis):
     if not rows:
         raise ValueError("Supply at least one gravity record")
     obs = ObservationVector(tuple(rows), Quantity.stack(values))
-    return GravityObservations(FieldSites(points), obs, rows, tide, basis)
+    return GravityObservations(
+        FieldSites(points), obs, rows, tide, basis, observable="gravity-magnitude"
+    )

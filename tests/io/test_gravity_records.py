@@ -8,6 +8,7 @@ from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import save_record
 from thegeodesy.geometry import Ellipsoid, Position, Site
 from thegeodesy.metrology import Quantity, propagate
+from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch, Interval
 from thegeodesy.referencing.stations import (
     HeightAboveMark,
@@ -15,7 +16,7 @@ from thegeodesy.referencing.stations import (
     StationSegment,
 )
 
-from pygeoid.fields import GravityRow
+from pygeoid.fields import GravityRow, GravityModel, compare_gravity
 from pygeoid.io import read_gravity
 
 
@@ -46,7 +47,10 @@ def absolute(key, q, **kwargs):
     obs = ObservationVector([key], Quantity.stack([q]))
     return dict(
         schema="gravity-observations/1",
+        observable="gravity-magnitude",
         direction="downward",
+        centrifugal="included",
+        correction_sign="additive",
         tide_system="zero-tide",
         correction_basis="static",
         samples={key: point},
@@ -77,6 +81,7 @@ def test_read_many_and_cross_covariance(tmp_path):
     group = read([tmp_path / "B", tmp_path / "A"])
     q = group.observations.values
     assert group.observations.ids == ("B", "A")
+    assert group.observable == "gravity-magnitude"
     assert group.rows["B"].parents == ("acqB",)
     assert [point.id for point in group.sites.points.values()] == [
         "B-bolt/report",
@@ -172,6 +177,9 @@ def test_network_direction_and_parent_decisions(tmp_path):
     "error",
     [
         "direction",
+        "observable",
+        "centrifugal",
+        "correction_sign",
         "tide_system",
         "correction_basis",
         "schema",
@@ -296,3 +304,50 @@ def test_two_fitted_endpoints_cancel_before_rounding(tmp_path):
     tie = read(tmp_path / "tie").observations.values[0]
     assert_allclose(tie.nominal.m_as(u.uGal), 10)
     assert_allclose(tie.uncertainty.std.m_as(u.uGal), 1.3 * np.sqrt(2), rtol=1e-14)
+
+
+@pytest.mark.parametrize("key", ["observable", "centrifugal", "correction_sign"])
+def test_each_file_must_declare_the_observable(tmp_path, key):
+    q = Quantity(1 * u.uGal, uncertainty=1)
+    a, b = absolute("A", q), absolute("B", q)
+    del b[key]
+    save_record(tmp_path / "a", a)
+    save_record(tmp_path / "b", b)
+    with pytest.raises(ValueError, match="observable"):
+        read([tmp_path / "a", tmp_path / "b"])
+
+
+@pytest.mark.parametrize("record", [network, reduced])
+def test_rotating_predictions_at_dated_reporting_heights(tmp_path, record):
+    data = record()
+    data["samples"]["B"] = sample("B", x=6370999 + 100)
+    save_record(tmp_path / "survey", data)
+    survey = read(tmp_path / "survey")
+    model = GravityModel(
+        name="test",
+        body="Earth",
+        frame="F",
+        tide_system="zero-tide",
+        gm=3.986e14 * u.m**3 / u.s**2,
+        radius=6371 * u.km,
+        coefficients=Harmonics([1], [0]),
+    )
+    result = compare_gravity(
+        survey, model, omega=1e-4 * u.rad / u.s, correction_basis="static"
+    )
+
+    # Both equatorial samples are one metre above the specified station mark.
+    r = np.array([6371000.0, 6371100.0])
+    a, b = 1e8 * (3.986e14 / r**2 - 1e-8 * r)
+    expected = [b - a]
+    if record is reduced:
+        expected.append(0.25 * a + 0.75 * b)
+    np.testing.assert_allclose(
+        result.prediction.values.nominal.m_as(u.uGal), expected, atol=5e-7, rtol=0
+    )
+    np.testing.assert_allclose(
+        result.residuals.values.nominal.m_as(u.uGal),
+        survey.observations.values.nominal.m_as(u.uGal) - expected,
+        atol=5e-7,
+        rtol=0,
+    )
