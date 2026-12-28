@@ -19,9 +19,10 @@ class GlobalGravityFieldModel:
     Parameters
     ----------
     coeffs : ~pygeoid.conventions.units.Quantity
-        Dimensionless fully-normalized spherical harmonics coefficients
-        with the sahpe (2, lmax+1, lmax+1).
-        Where `lmax` is the maximum degree of the coefficients.
+        Dimensionless fully normalised spherical harmonic coefficients with
+        shape (2, lmax+1, lmax+1), where `lmax` is the maximum degree.
+        The supplied degree-zero term is used as given. Set C00 to one
+        for a unit monopole.
     gm : ~pygeoid.conventions.units.Quantity
         Gravitational parameter that is associated with the gravitational
         potential coefficients.
@@ -85,6 +86,7 @@ class GlobalGravityFieldModel:
             lmax=lmax,
             errors=errors,
             omega=omega,
+            set_degree0=False,
             copy=True,
         )
 
@@ -226,7 +228,7 @@ class GlobalGravityFieldModel:
         ngm = self._ell.gm / self._coeffs.gm
         nr = self._ell.a / self._coeffs.r0
 
-        zmax = 5
+        zmax = min(5, self._coeffs.lmax // 2)
         for i in range(1, zmax + 1):
             _dc[0, 2 * i, 0] += (
                 ngm * _np.power(nr, 2 * i) * -self._ell.j2n(i) / _np.sqrt(4 * i + 1)
@@ -241,7 +243,12 @@ class GlobalGravityFieldModel:
 
     @u.quantity_input
     def anomalous_potential(self, position) -> u.m**2 / u.s**2:
-        """Return anomalous potential.
+        """Return the model potential less the normal gravitational potential.
+
+        The reference field includes the monopole and even zonal terms
+        through the smaller of degree ten and the model maximum degree.
+        Both fields use the model gravitational parameter and reference
+        radius when subtracting their fully normalised coefficients.
 
         Parameters
         ----------
@@ -576,6 +583,12 @@ class GlobalGravityFieldModel:
 
 
 class SHGravPotential(_PotentialBase):
+    """Evaluate fully normalised gravitational potential coefficients.
+
+    The degree-zero coefficient is explicit. Use C00 = 1 for the monopole
+    GM/r or C00 = 0 for a residual expansion without that contribution.
+    """
+
     @u.quantity_input
     def __init__(
         self,
@@ -595,6 +608,7 @@ class SHGravPotential(_PotentialBase):
             lmax=lmax,
             errors=errors,
             omega=omega,
+            set_degree0=False,
             copy=True,
         )
 
