@@ -65,6 +65,11 @@ Install from `PyPI`:
 python -m pip install pygeoid
 ```
 
+Use `python -m pip install "pygeoid[fetch]"` to download regional data.
+Local reading and verification work offline with the base installation.
+For the existing pyshtools gravity models and Legendre functions, install
+`"pygeoid[harmonics]"`. That backend also installs Pooch.
+
 Install the development version (Python 3.12 or newer):
 
 ```bash

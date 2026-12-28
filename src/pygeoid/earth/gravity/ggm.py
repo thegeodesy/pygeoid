@@ -1,6 +1,5 @@
 import numpy as _np
 from astropy.coordinates import SphericalDifferential
-from pyshtools.shclasses import SHGravCoeffs as _SHGravCoeffs
 
 from pygeoid.conventions import units as u
 from pygeoid.conventions.constants.iers2010 import k20
@@ -10,8 +9,20 @@ from pygeoid.earth.gravity.normal import LevelEllipsoid as _LevelEllipsoid
 from pygeoid.fields.potential.base import PotentialBase as _PotentialBase
 
 
+def _gravity_coefficients(**kwargs):
+    try:
+        from pyshtools.shclasses import SHGravCoeffs
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("pyshtools", "pyshtools.shclasses"):
+            raise
+        raise ImportError("Install pygeoid[harmonics] for gravity models") from exc
+    return SHGravCoeffs.from_array(**kwargs)
+
+
 class GlobalGravityFieldModel:
     """Class for working with the global gravity field models.
+
+    Requires the ``pygeoid[harmonics]`` extra.
 
     The theory and formulas used by this class as in the ICGEM calculation
     service and described in the Scientific Technical Report STR09/02.
@@ -79,7 +90,7 @@ class GlobalGravityFieldModel:
             omega = self._ell.omega
 
         coeffs = coeffs.astype(_np.float128)
-        self._coeffs = _SHGravCoeffs.from_array(
+        self._coeffs = _gravity_coefficients(
             coeffs=coeffs,
             gm=gm,
             r0=r0,
@@ -585,6 +596,8 @@ class GlobalGravityFieldModel:
 class SHGravPotential(_PotentialBase):
     """Evaluate fully normalised gravitational potential coefficients.
 
+    Requires the ``pygeoid[harmonics]`` extra.
+
     The degree-zero coefficient is explicit. Use C00 = 1 for the monopole
     GM/r or C00 = 0 for a residual expansion without that contribution.
     """
@@ -601,7 +614,7 @@ class SHGravPotential(_PotentialBase):
         copy: bool = False,
     ):
 
-        self._coeffs = _SHGravCoeffs.from_array(
+        self._coeffs = _gravity_coefficients(
             coeffs=coeffs,
             gm=gm,
             r0=r0,

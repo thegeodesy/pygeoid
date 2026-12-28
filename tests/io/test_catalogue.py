@@ -81,6 +81,7 @@ def test_selected_editions_and_independent_offline_replay(tmp_path, monkeypatch)
     assert not (root / entries[3].file.filename).exists()
     save_record(root / "manifest", DatasetManifest([r.dataset.file for r in retrieved]))
     moved = root.rename(tmp_path / "moved")
+    monkeypatch.setitem(sys.modules, "pooch", None)
     checked = verify_datasets(selected, root=moved)
     assert fetch_datasets(selected, root=moved, downloader=download) == checked
     assert len(requests) == 3

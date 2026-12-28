@@ -193,7 +193,17 @@ class RegionalChecks(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("pooch"), "Requires the fetch extra")
     def test_full_transfer_in_fresh_cache(self):
+        import pooch
+        import requests
+
         from pygeoid.io import _catalogue, datasets
+
+        def response(payload):
+            result = requests.Response()
+            result.raw = io.BytesIO(payload)
+            result.headers["Content-Length"] = str(len(payload))
+            result.status_code = 200
+            return result
 
         d = datasets()[0]
         data = b"1 2 3 979220.342".ljust(1023) + b"\nsecond row\n"
@@ -202,13 +212,22 @@ class RegionalChecks(unittest.TestCase):
             patch.object(_catalogue, "_DATASETS", (replace(d, file=f),)),
             patch.dict(check_data._PREFIX, {f.id: sha256(data[:1024]).hexdigest()}),
             patch.dict(providers._RECORDS, {f.id: (0, 2)}),
-            patch("check_data.urlopen") as fetch,
+            patch(
+                "check_data.urlopen",
+                side_effect=AssertionError("Full transfer used prefix transport"),
+            ),
+            patch("pooch.retrieve", wraps=pooch.retrieve) as retrieve,
+            patch("requests.adapters.HTTPAdapter.send") as fetch,
         ):
-            fetch.return_value = Response(data)
+            fetch.return_value = response(data)
             report = providers.probe(f.id, "monthly")
             self.assertEqual(report["levels"]["L3"], "passed")
             self.assertEqual(report["metrics"]["records"], 2)
-            fetch.return_value = Response(data[:-2] + b"!\n")
+            fetch.return_value = response(data[:-2] + b"!\n")
             with self.assertRaises(ValueError):
                 providers.probe(f.id, "candidate")
             self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(retrieve.call_count, 2)
+            for call in retrieve.call_args_list:
+                self.assertEqual(call.kwargs["known_hash"], "sha256:" + f.sha256)
+                self.assertFalse(Path(call.kwargs["path"]).exists())

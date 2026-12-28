@@ -45,3 +45,10 @@ def test_lplm_d_None():
     x = [-1, -0.999999, 0.999999, 1]
     lpmn_d = [legendre.lplm_d1(l_max, xi)[1] for xi in x]
     np.testing.assert_array_equal(lpmn_d, None)
+
+
+def test_missing_harmonics_extra(monkeypatch):
+    monkeypatch.delitem(sys.modules, "pyshtools.legendre", raising=False)
+    monkeypatch.setitem(sys.modules, "pyshtools", None)
+    with pytest.raises(ImportError, match=r"pygeoid\[harmonics\]"):
+        legendre.legendre(2, 0.5)

@@ -1,29 +1,39 @@
 """Legendre polynomials and functions."""
 
+from importlib import import_module
+
 import numpy as np
 
 __all__ = ["legendre", "lplm", "lplm_d1"]
 
 
+def _backend():
+    try:
+        return import_module("pyshtools.legendre")
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("pyshtools", "pyshtools.legendre"):
+            raise
+        raise ImportError("Install pygeoid[harmonics] for Legendre functions") from exc
+
+
 def legendre(lmax, x, *args, **kwargs):
     """Legendre polynomials through degree ``lmax``.
 
+    Requires the ``pygeoid[harmonics]`` extra.
     This is a thin wrapper around :func:`pyshtools.legendre.PLegendre`.
     """
-    from pyshtools.legendre import PLegendre as _PLegendre
-
-    return _PLegendre(lmax, x, *args, **kwargs)
+    return _backend().PLegendre(lmax, x, *args, **kwargs)
 
 
 def _lplm_index(lmax):
     """Change index for 1d pyshtools array to 2d array."""
-    from pyshtools.legendre import PlmIndex
-
-    return np.fromfunction(PlmIndex, (lmax + 1, lmax + 1), dtype=int)
+    return np.fromfunction(_backend().PlmIndex, (lmax + 1, lmax + 1), dtype=int)
 
 
 def lplm_d1(lmax, x):
     """Associated Legendre functions of the first kind and their derivatives.
+
+    Requires the ``pygeoid[harmonics]`` extra.
 
     Parameters
     ----------
@@ -42,10 +52,8 @@ def lplm_d1(lmax, x):
         to -1 or 1.
     """
     if not (np.allclose(-1, x) or np.allclose(1, x)):
-        from pyshtools.legendre import PlmBar_d1
-
         index = _lplm_index(lmax)
-        p, p_d1 = PlmBar_d1(lmax, x)
+        p, p_d1 = _backend().PlmBar_d1(lmax, x)
         return p[index], p_d1[index]
     else:
         p = lplm(lmax, x)
@@ -54,6 +62,8 @@ def lplm_d1(lmax, x):
 
 def lplm(lmax, x):
     """Associated Legendre functions of the first kind.
+
+    Requires the ``pygeoid[harmonics]`` extra.
 
     Parameters
     ----------
@@ -67,6 +77,4 @@ def lplm(lmax, x):
     Plm(x) : (lmax + 1, lmax + 1) array
         Values of Plm(x) for all orders and degrees.
     """
-    from pyshtools.legendre import PlmBar
-
-    return PlmBar(lmax, x)[_lplm_index(lmax)]
+    return _backend().PlmBar(lmax, x)[_lplm_index(lmax)]

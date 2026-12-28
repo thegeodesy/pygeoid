@@ -23,4 +23,4 @@ jobs:
           activate-environment: true
       - run: uv pip install pytest ".[fetch]"
       - run: python .github/scripts/monitor.py inventory
-      - run: python -m pytest -o addopts='' .github/scripts/tests/test_monitor.py .github/scripts/tests/test_providers.py
+      - run: python -m pytest -o addopts='' .github/scripts/tests/test_monitor.py .github/scripts/tests/test_providers.py .github/scripts/tests/test_check_data.py
