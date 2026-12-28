@@ -180,7 +180,7 @@ class GlobalGravityFieldModel:
         Returns
         -------
         ~pygeoid.conventions.units.Quantity
-            Gravitational potential.
+            Gravitational potential with the broadcast shape of the coordinates.
 
         """
         return self._gravitational.potential(position)
@@ -374,25 +374,22 @@ class GlobalGravityFieldModel:
 
         coeffs = self._anomalous._coeffs.coeffs
         lmax = self._anomalous._coeffs.lmax
-        _, _, degrees, cosin, x, q = _expand.common_precompute(
+        lat, lon, degrees, x, q = _expand.common_precompute(
             sph.lat, sph.lon, sph.radius, self._coeffs.r0, lmax
         )
 
         args = (
             _expand.in_coeff_gravity_anomaly,
             _expand.sum_potential,
-            lmax,
-            degrees,
-            cosin,
             coeffs,
         )
 
-        values = _expand.expand_parallel(x, q, *args)
+        values = _expand.expand_parallel(x, q, lon, degrees, *args).reshape(lat.shape)
 
         ri = 1 / sph.radius
         out = self._coeffs.gm * ri**2 * values
 
-        return _np.squeeze(out)
+        return out
 
     @u.quantity_input
     def height_anomaly_ell(self, position, ref_pot: u.m**2 / u.s**2 = None) -> u.m:
@@ -416,7 +413,7 @@ class GlobalGravityFieldModel:
         Returns
         -------
         ~pygeoid.conventions.units.Quantity
-            Height anomaly.
+            Height anomaly with the broadcast shape of the coordinates.
         """
 
         apot = self._anomalous.potential(position)
@@ -424,7 +421,7 @@ class GlobalGravityFieldModel:
         ellharm = position.represent_as("ellipsoidalharmonic")
         gamma = self._ell.normal_gravity(ellharm.rlat, ellharm.u_ax)
 
-        zeta = _np.squeeze(apot / gamma)
+        zeta = apot / gamma
 
         if ref_pot is not None:
             zeta -= (ref_pot - self._ell.surface_potential) / gamma
@@ -621,23 +618,20 @@ class SHGravPotential(_PotentialBase):
 
         sph = position.represent_as("spherical")
 
-        _, _, degrees, cosin, x, q = _expand.common_precompute(
+        lat, lon, degrees, x, q = _expand.common_precompute(
             sph.lat, sph.lon, sph.radius, self._coeffs.r0, self._coeffs.lmax
         )
         args = (
             _expand.in_coeff_potential,
             _expand.sum_potential,
-            self._coeffs.lmax,
-            degrees,
-            cosin,
             self._coeffs.coeffs,
         )
 
-        values = _expand.expand_parallel(x, q, *args)
+        values = _expand.expand_parallel(x, q, lon, degrees, *args).reshape(lat.shape)
 
         ri = 1 / sph.radius
 
-        out = _np.squeeze(self._coeffs.gm * ri * values)
+        out = self._coeffs.gm * ri * values
 
         if self._coeffs.omega is not None:
             out += self.centrifugal.potential(position)
@@ -646,7 +640,7 @@ class SHGravPotential(_PotentialBase):
 
     def _derivative(self, position, variable):
         sph = position.represent_as("spherical")
-        lat, _, degrees, cosin, x, q = _expand.common_precompute(
+        lat, lon, degrees, x, q = _expand.common_precompute(
             sph.lat, sph.lon, sph.radius, self._coeffs.r0, self._coeffs.lmax
         )
         ri = 1 / sph.radius
@@ -655,9 +649,6 @@ class SHGravPotential(_PotentialBase):
             args = (
                 _expand.in_coeff_lat_derivative,
                 _expand.sum_lat_derivative,
-                self._coeffs.lmax,
-                degrees,
-                cosin,
                 self._coeffs.coeffs,
             )
             factor = self._coeffs.gm * ri * _np.cos(lat)
@@ -666,10 +657,7 @@ class SHGravPotential(_PotentialBase):
             args = (
                 _expand.in_coeff_lon_derivative,
                 _expand.sum_lon_derivative,
-                self._coeffs.lmax,
-                degrees,
                 m_coeff,
-                cosin,
                 self._coeffs.coeffs,
             )
             factor = -self._coeffs.gm * ri
@@ -677,15 +665,12 @@ class SHGravPotential(_PotentialBase):
             args = (
                 _expand.in_coeff_r_derivative,
                 _expand.sum_potential,
-                self._coeffs.lmax,
-                degrees,
-                cosin,
                 self._coeffs.coeffs,
             )
             factor = -self._coeffs.gm * ri**2
 
-        values = _expand.expand_parallel(x, q, *args)
-        out = _np.squeeze(factor * values)
+        values = _expand.expand_parallel(x, q, lon, degrees, *args).reshape(lat.shape)
+        out = factor * values
 
         return out
 
@@ -762,7 +747,7 @@ class SHGravPotential(_PotentialBase):
     def _differential(self, position, *args, **kwargs):
         sph = position.represent_as("spherical")
 
-        lat, _, degrees, cosin, x, q = _expand.common_precompute(
+        lat, lon, degrees, x, q = _expand.common_precompute(
             sph.lat, sph.lon, sph.radius, self._coeffs.r0, self._coeffs.lmax
         )
 
@@ -770,22 +755,21 @@ class SHGravPotential(_PotentialBase):
         args = (
             _expand.in_coeff_gradient,
             _expand.sum_gradient,
-            self._coeffs.lmax,
-            degrees,
             m_coeff,
-            cosin,
             self._coeffs.coeffs,
         )
 
-        values = _expand.expand_parallel(x, q, *args)
+        values = _expand.expand_parallel(x, q, lon, degrees, *args).reshape(
+            lat.shape + (3,)
+        )
 
         ri = 1 / sph.radius
         gmri = self._coeffs.gm * ri
         clat = _np.cos(lat)
 
-        lat_d = gmri * clat * values[:, :, 0]
-        lon_d = -gmri * values[:, :, 1]
-        rad_d = -self._coeffs.gm * ri**2 * values[:, :, 2]
+        lat_d = gmri * clat * values[..., 0]
+        lon_d = -gmri * values[..., 1]
+        rad_d = -self._coeffs.gm * ri**2 * values[..., 2]
 
         out = SphericalDifferential(
             d_lon=lon_d / (sph.radius * _np.cos(sph.lat)) ** 2 * u.rad,
@@ -796,4 +780,4 @@ class SHGravPotential(_PotentialBase):
         if self._coeffs.omega is not None:
             out += self.centrifugal.differential(position, SphericalDifferential)
 
-        return out.squeeze()
+        return out
