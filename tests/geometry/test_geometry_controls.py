@@ -111,7 +111,7 @@ def test_geographiclib_controls():
     # Karney's GeodTest short data, distributed with this test suite.
     # https://geographiclib.sourceforge.io/html/geodesic.html#testgeod
     path = Path(__file__).parent / "data" / "GeodTest-short.dat.gz"
-    a, b, az, c, d, arrival, distance = np.loadtxt(path, usecols=range(7), unpack=True)
+    a, b, az, c, d, arrival, distance, _, reduced, _ = np.loadtxt(path, unpack=True)
     assert len(a) == 10000
     ell = WGS84.surface
     direct = direct_geodesic(
@@ -124,6 +124,7 @@ def test_geographiclib_controls():
     def angle(actual, expected, tolerance):
         difference = (actual.m_as(u.deg) - expected + 180) % 360 - 180
         assert_allclose(difference, 0, rtol=0, atol=tolerance)
+        return np.deg2rad(difference)
 
     # The file supplies the forward arrival bearing. Near a pole the
     # angular error in longitude and bearing is amplified by sec(latitude).
@@ -133,8 +134,16 @@ def test_geographiclib_controls():
     # Allow a few ulps of an Earth circumference. Inverse bearings near
     # multiple shortest paths are ill-conditioned for rounded endpoints.
     assert_allclose(inverse.distance.m_as(u.m), distance, rtol=0, atol=1e-8)
-    angle(inverse.azimuth, az, 5e-4)
-    angle(inverse.back_azimuth, arrival - 180, 5e-4)
+    # Karney (2013), section 3. The transverse displacement to first
+    # order is m12 times the azimuth error in radians. At row 9074
+    # m12 is only 0.136 mm, so 0.0005 degrees represents about 1 nm.
+    # Keep a separate angular bound even where m12 vanishes.
+    for bearings, expected in (
+        (inverse.azimuth, az),
+        (inverse.back_azimuth, arrival - 180),
+    ):
+        delta = angle(bearings, expected, 1e-3)
+        assert_allclose(reduced * delta, 0, rtol=0, atol=2e-8)
     regular = (distance > 1e4) & (distance < 1.9e7) & (abs(a) < 85) & (abs(c) < 85)
     assert regular.any()
     angle(inverse.azimuth[regular], az[regular], 1e-9)
