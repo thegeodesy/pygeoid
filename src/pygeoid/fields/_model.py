@@ -1,0 +1,196 @@
+"""Coefficient models and their declared reference conventions."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from numbers import Integral
+from types import MappingProxyType
+
+import numpy as np
+from thegeodesy import u
+from thegeodesy.conventions import tide_system
+from thegeodesy.metrology import magnitude_in
+from thegeodesy.numerics import Harmonics, harmonic_size
+
+
+def _label(name):
+    if not isinstance(name, str) or not name.strip() or name.strip() != name:
+        raise ValueError("Expected a non-empty model declaration")
+
+
+def _constant(value, unit):
+    x = np.asarray(magnitude_in(value, unit))
+    if (
+        x.ndim
+        or x.dtype.kind not in "fiu"
+        or np.ma.is_masked(value.magnitude)
+        or not np.isfinite(float(x))
+        or float(x) <= 0
+    ):
+        raise ValueError("Expected a finite positive scalar model constant")
+    return float(x) * unit
+
+
+@dataclass(frozen=True, slots=True)
+class ModelSource:
+    """Identify the original coefficient file and any decoding assumptions.
+
+    Parameters
+    ----------
+    file : str
+        Source file name or edition identifier.
+    sha256 : str
+        Lower-case digest of the original file, including the container
+        when the source is an archive.
+    member : str, optional
+        Exact selected member name inside the archive.
+    notes : tuple of str, optional
+        Declared conventions, omissions and assumptions made on input.
+    """
+
+    file: str
+    sha256: str
+    member: str | None = None
+    notes: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        _label(self.file)
+        if self.member is not None:
+            _label(self.member)
+        if (
+            not isinstance(self.sha256, str)
+            or len(self.sha256) != 64
+            or any(c not in "0123456789abcdef" for c in self.sha256)
+        ):
+            raise ValueError("Invalid SHA-256 digest")
+        if not isinstance(self.notes, tuple):
+            raise TypeError("Expected a tuple of source notes")
+        for note in self.notes:
+            _label(note)
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class GravityModel:
+    """Represent a static external gravity field in its published convention.
+
+    Parameters
+    ----------
+    name, body : str
+        Model edition and central body. No body is inferred from GM.
+    coefficients : thegeodesy.numerics.Harmonics
+        Dimensionless 4 pi normalised, phase-free real coefficients.
+        C00 is explicit. No normal field or monopole is added.
+    gm, radius : pint.Quantity
+        Positive scalar gravitational parameter (m³/s²) and expansion
+        radius (m). These define the field scale, not a reference ellipsoid.
+    tide_system : str or None
+        Permanent tide convention. Use None if unknown. Normalising the
+        spelling leaves the coefficients unchanged.
+    frame : str, optional
+        Body-fixed frame realisation, if supplied.
+    errors : mapping of str to Harmonics, optional
+        Formal or calibrated standard errors in the coefficient basis,
+        keyed by 'formal' or 'calibrated'. Absent errors are unknown.
+        No independence assumption or covariance is inferred.
+    source : ModelSource, optional
+        Identity and assumptions for a decoded file.
+    first_degree : int, optional
+        Lowest included degree, default 0. Lower terms must vanish.
+
+    Examples
+    --------
+    >>> from pygeoid import u
+    >>> from pygeoid.fields import GravityModel
+    >>> from thegeodesy.numerics import Harmonics
+    >>> model = GravityModel(name="Test", body="Moon", gm=4.9e12*u.m**3/u.s**2,
+    ...     radius=1738*u.km, tide_system=None,
+    ...     coefficients=Harmonics([1,0,0], [0,0,0]))
+    >>> model.select(max_degree=0).coefficients.cosine.tolist()
+    [1.0]
+    """
+
+    name: str
+    body: str
+    coefficients: Harmonics
+    gm: u.Quantity
+    radius: u.Quantity
+    tide_system: str | None
+    frame: str | None = None
+    errors: Mapping[str, Harmonics] = field(default_factory=dict)
+    source: ModelSource | None = None
+    first_degree: int = 0
+
+    def __post_init__(self):
+        _label(self.name)
+        _label(self.body)
+        if self.frame is not None:
+            _label(self.frame)
+        if self.source is not None and not isinstance(self.source, ModelSource):
+            raise TypeError("Expected ModelSource")
+        if not isinstance(self.coefficients, Harmonics):
+            raise TypeError("Expected Harmonics")
+        if self.tide_system is not None:
+            object.__setattr__(self, "tide_system", tide_system(self.tide_system))
+        object.__setattr__(self, "gm", _constant(self.gm, u.m**3 / u.s**2))
+        object.__setattr__(self, "radius", _constant(self.radius, u.m))
+        _range(self.first_degree, self.degree, 0, self.degree)
+        if not isinstance(self.errors, Mapping) or set(self.errors) - {
+            "formal",
+            "calibrated",
+        }:
+            raise ValueError("Expected formal or calibrated errors")
+        for errors in self.errors.values():
+            if not isinstance(errors, Harmonics) or errors.degree != self.degree:
+                raise ValueError("Coefficient errors must cover the same degrees")
+            if (errors.cosine < 0).any() or (errors.sine < 0).any():
+                raise ValueError("Negative coefficient standard error")
+        start = harmonic_size(int(self.first_degree) - 1) if self.first_degree else 0
+        for series in (self.coefficients, *self.errors.values()):
+            if series.cosine[:start].any() or series.sine[:start].any():
+                raise ValueError("Non-zero terms below first degree")
+        object.__setattr__(self, "errors", MappingProxyType(dict(self.errors)))
+
+    @property
+    def degree(self):
+        """Highest retained degree, including any trailing zeros."""
+        return self.coefficients.degree
+
+    def select(self, *, min_degree=None, max_degree=None):
+        """Select an inclusive band without changing the source coefficients.
+
+        Parameters
+        ----------
+        min_degree, max_degree : int, optional
+            Lowest and highest degrees. Each defaults to the corresponding
+            current limit. Selection cannot restore previously removed terms.
+
+        Returns
+        -------
+        GravityModel
+            A new model with lower degrees zeroed and higher degrees
+            truncated in both coefficients and errors. The original
+            source, body and reference constants are retained.
+        """
+        lo = self.first_degree if min_degree is None else min_degree
+        hi = self.degree if max_degree is None else max_degree
+        _range(lo, hi, self.first_degree, self.degree)
+        start = harmonic_size(int(lo) - 1) if lo else 0
+        end = harmonic_size(hi)
+
+        def band(series):
+            c, s = series.cosine[:end].copy(), series.sine[:end].copy()
+            c[:start] = s[:start] = 0
+            return Harmonics(c, s)
+
+        return replace(
+            self,
+            coefficients=band(self.coefficients),
+            first_degree=int(lo),
+            errors={k: band(v) for k, v in self.errors.items()},
+        )
+
+
+def _range(lo, hi, first, last):
+    if any(not isinstance(n, Integral) or isinstance(n, bool) for n in (lo, hi)):
+        raise TypeError("Expected integer degrees")
+    if not first <= lo <= hi <= last:
+        raise ValueError("Degree selection exceeds the available band")
