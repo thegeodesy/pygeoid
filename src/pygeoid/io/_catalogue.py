@@ -168,7 +168,7 @@ _DATASETS = (
         132073480,
         "318feb7f10f855fdb8dca31e06cff69791d1fc7be2211c1d478eb3cffbdcba05",
         "reference",
-        "RefB global gravity field coefficients. Use the model conventions.",
+        "Headerless RefB coefficients, degrees 2 to 2190. No monopole.",
     ),
     _colorado(
         "gpsbm",

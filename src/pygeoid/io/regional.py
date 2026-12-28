@@ -1,7 +1,11 @@
-"""Streaming inspection of the five pinned regional input profiles."""
+"""Inspection of the five pinned regional input profiles."""
 
 import math
 from pathlib import Path
+
+from thegeodesy.numerics import harmonic_index
+
+from ._refb import _coefficients
 
 
 def inspect_records(key, path):
@@ -28,11 +32,19 @@ def inspect_records(key, path):
         Unexpected record layout, non-finite value, invalid coordinates,
         timestamp width or coefficient indexing.
     """
+    if key == "colorado.refb":
+        coeffs, _ = _coefficients(path)
+        return dict(
+            records=len(coeffs.cosine),
+            degree=coeffs.degree,
+            c00=float(coeffs.cosine[0]),
+            c20=float(coeffs.cosine[harmonic_index(2, 0)]),
+            s2190_1099=float(coeffs.sine[harmonic_index(2190, 1099)]),
+        )
     controls = {}
     groups = set()
     unknown = 0
     west = math.inf
-    degree = order = 0
     count = 0
     with Path(path).open("rb") as stream:
         if key in {"colorado.gpsbm", "colorado.ms05"}:
@@ -47,20 +59,6 @@ def inspect_records(key, path):
             ):
                 raise ValueError("Unexpected regional header")
         for count, line in enumerate(stream, 1):
-            if key == "colorado.refb":
-                n, m, c, s = line.split()
-                if (int(n), int(m)) != (degree, order):
-                    raise ValueError("Unexpected coefficient order")
-                values = [float(x.replace(b"D", b"E")) for x in (c, s)]
-                if not all(map(math.isfinite, values)):
-                    raise ValueError("Non-finite coefficient")
-                if (degree, order) == (2, 0):
-                    controls["c20"] = values[0]
-                if order == degree:
-                    degree, order = degree + 1, 0
-                else:
-                    order += 1
-                continue
             if key == "colorado.land":
                 lat, lon, height, gravity, survey, year = line.split()
                 groups.add(int(survey))
@@ -112,6 +110,4 @@ def inspect_records(key, path):
         controls["unknown_years"] = unknown
     if key == "auvergne.gravity":
         controls["west_deg"] = west
-    if key == "colorado.refb":
-        controls["degree"] = degree - 1
     return dict(records=count, **controls)
