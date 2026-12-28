@@ -1,153 +1,77 @@
-import os
-import tarfile
-import tempfile
+"""EGM96 functionals against the tabulated ICGEM controls."""
 
-import astropy.units as u
+from pathlib import Path
+
+import erfa
 import numpy as np
-import pandas as pd
-import pytest
-
-pytest.importorskip("pyshtools")
-from pyshtools.shio import read_icgem_gfc
+from thegeodesy import u
 from thegeodesy.gravity import GRS80
 
-from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel
-from pygeoid.earth.gravity.spherical_harmonics import get_lmax
-from pygeoid.geometry import Position
-from pygeoid.geometry.surfaces import Ellipsoid
+from pygeoid.fields import evaluate_model
+from pygeoid.reductions import harmonic_reduction
 
-ell = Ellipsoid("GRS80")
-
-path = os.path.dirname(os.path.abspath(__file__))
-
-
-def read_test_model():
-    model_fname = os.path.join(path, "data/egm96.gfc.tar.gz")
-    temp_path = tempfile.gettempdir()
-    tarfile.open(model_fname, "r:gz").extract("egm96.gfc", path=temp_path)
-    cnm, gm, r0 = read_icgem_gfc(os.path.join(temp_path, "egm96.gfc"))
-    model = GlobalGravityFieldModel(
-        cnm * u.dimensionless_unscaled, gm=gm * u.m**3 / u.s**2, r0=r0 * u.m, ell=GRS80
-    )
-    return model
-
-
-def read_test_data():
-    data_fname = os.path.join(path, "data/icgem_test_data.csv")
-    df = pd.read_csv(data_fname)
-    df["latitude"] = df["latitude"].astype(np.float64)
-    df["longitude"] = df["longitude"].astype(np.float64)
-    df["h_over_geoid"] = df["h_over_geoid"].astype(np.float64)
-    return df
-
-
-model = read_test_model()
-data = read_test_data()
-
-position = Position.from_geodetic(
-    data["latitude"].values * u.deg,
-    data["longitude"].values * u.deg,
-    0.0 * u.m,
-    ell=ell,
+DATA = np.genfromtxt(
+    Path(__file__).parent / "data/icgem_test_data.csv", names=True, delimiter=","
 )
 
 
-def test_get_lmax():
-    full_coeffs = model._coeffs.coeffs
-    #full_coeffs_lmax = full_coeffs[0].shape[0] - 1
-
-    lmax = 180
-    truncated_coeffs, truncated_lmax = get_lmax(full_coeffs, lmax)
-
-    #truncated_coeffs_lmax = full_coeffs[0].shape[0] - 1
-
-    assert (truncated_coeffs[0].shape[0] - 1) == truncated_lmax
-    assert truncated_lmax == lmax
+def spherical(h):
+    lon = np.deg2rad(DATA["longitude"])
+    x, y, z = erfa.gd2gce(
+        6378137.0, GRS80.surface.flattening, lon, np.deg2rad(DATA["latitude"]), h
+    ).T
+    rho = np.hypot(x, y)
+    return np.arctan2(z, rho) * u.rad, lon * u.rad, np.hypot(rho, z) * u.m
 
 
-def test_gravitational_potential():
-    pot_model = model.gravitational_potential(position)
-    pot_test = data.potential_ell.values
-    np.testing.assert_almost_equal(pot_model.value, pot_test, 6)
+def test_degree_selection(egm96):
+    assert egm96.select(max_degree=180).coefficients.arrays().shape == (2, 181, 181)
 
 
-def test_gravitation():
-    gravitation_model = model.gravitation(position).to("mGal")
-    gravitation_test = data.gravitation.values
-    np.testing.assert_almost_equal(gravitation_model.value, gravitation_test)
+def test_ellipsoid(egm96):
+    sites = spherical(0.0)
+    gravitation = evaluate_model(egm96, *sites)
+    result = harmonic_reduction(egm96, *sites, reference=GRS80)
+    # ICGEM tabulates potential to six decimal places and the acceleration
+    # and height functionals to at least seven.
+    for actual, unit, column, decimals in [
+        (gravitation.field.potential, u.m**2 / u.s**2, "potential_ell", 6),
+        (gravitation.field.magnitude, u.mGal, "gravitation", 7),
+        (result.total.field.magnitude, u.mGal, "gravity_ell", 7),
+        (result.spherical_disturbance, u.mGal, "gravity_disturbance_sa", 7),
+        (result.spherical_anomaly, u.mGal, "gravity_anomaly_sa", 7),
+        (result.height_anomaly, u.m, "height_anomaly_ell", 7),
+    ]:
+        np.testing.assert_almost_equal(
+            actual.m_as(unit), DATA[column], decimals, err_msg=column
+        )
 
-
-def test_gravity():
-    gravity_model = model.gravity(position).to("mGal")
-    gravity_test = data.gravity_ell.values
-    np.testing.assert_almost_equal(gravity_model.value, gravity_test)
-
-
-def test_gravity_disturbance_sa():
-    gravity_dist_model = model.gravity_disturbance_sa(position).to("mGal")
-    gravity_dist_test = data.gravity_disturbance_sa.values
-    np.testing.assert_almost_equal(gravity_dist_model.value, gravity_dist_test)
-
-
-def test_gravity_anomaly_sa():
-    gravity_anom_model = model.gravity_anomaly_sa(position).to("mGal")
-    gravity_anom_test = data.gravity_anomaly_sa.values
-    np.testing.assert_almost_equal(gravity_anom_model.value, gravity_anom_test)
-
-
-def test_height_anomaly_ell():
-    ha_model = model.height_anomaly_ell(position)
-    ha_test = data.height_anomaly_ell.values
-    np.testing.assert_almost_equal(ha_model.value, ha_test)
-
-
-def test_dov():
-
-    position = Position.from_geodetic(
-        data["latitude"].values * u.deg,
-        data["longitude"].values * u.deg,
-        data["h_over_geoid"].values * u.m,
-        ell=ell,
+    phi, _, r = sites
+    np.testing.assert_allclose(
+        gravitation.latitude_derivative.m_as(u.m**2 / u.s**2 / u.rad),
+        (r * gravitation.field.north).magnitude,
+        rtol=2e-15,
     )
-
-    dov_ew_model = model.vertical_deflection_ew(position).to("arcsec").value
-    dov_ns_model = model.vertical_deflection_ns(position).to("arcsec").value
-    dov_abs_model = model.vertical_deflection_abs(position).to("arcsec").value
-
-    dov_ew_test = data.dov_ew.values
-    dov_ns_test = data.dov_ns.values
-    dov_abs_test = data.dov_abs.values
-
-    np.testing.assert_almost_equal(dov_ew_model, dov_ew_test, 3)
-    np.testing.assert_almost_equal(dov_ns_model, dov_ns_test, 3)
-    np.testing.assert_almost_equal(dov_abs_model, dov_abs_test, 3)
-
-
-def test_r_derivatives():
-    r_derivative_model = model._gravity.r_derivative(position)
-    r_derivative_differential_model = model._gravity.differential(position).d_distance
-
-    np.testing.assert_almost_equal(
-        r_derivative_model.value, r_derivative_differential_model.value
+    np.testing.assert_allclose(
+        gravitation.longitude_derivative.m_as(u.m**2 / u.s**2 / u.rad),
+        (r * gravitation.field.east * np.cos(phi)).magnitude,
+        rtol=2e-15,
+    )
+    np.testing.assert_allclose(
+        np.linalg.norm(gravitation.cartesian.magnitude, axis=-1),
+        gravitation.field.magnitude.magnitude,
+        rtol=2e-15,
     )
 
 
-def test_lat_derivatives():
-    lat_derivative_model = (
-        model._gravity.lat_derivative(position) / position.spherical.radius**2 * u.rad
+def test_deflections(egm96):
+    result = harmonic_reduction(
+        egm96, *spherical(DATA["h_over_geoid"]), reference=GRS80
     )
-    lat_derivative_differential_model = model._gravity.differential(position).d_lat
-
-    np.testing.assert_almost_equal(
-        lat_derivative_model.value, lat_derivative_differential_model.value
-    )
-
-
-def test_lon_derivatives():
-    scale = u.rad / (position.spherical.radius * np.cos(position.spherical.lat)) ** 2
-    lon_derivative_model = model._gravity.lon_derivative(position) * scale
-    lon_derivative_differential_model = model._gravity.differential(position).d_lon
-
-    np.testing.assert_almost_equal(
-        lon_derivative_model.value, lon_derivative_differential_model.value
-    )
+    # First-order deflections are compared at milliarcsecond resolution.
+    for actual, column in [
+        (result.east_deflection, "dov_ew"),
+        (result.north_deflection, "dov_ns"),
+        (result.deflection, "dov_abs"),
+    ]:
+        np.testing.assert_almost_equal(actual.m_as(u.arcsec), DATA[column], 3)

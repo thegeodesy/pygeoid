@@ -6,8 +6,10 @@ from numpy.testing import assert_allclose
 from thegeodesy import u as units
 from thegeodesy.gravity import GRS80, normal_field, normal_gravity
 
-from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel
-from pygeoid.geometry import Position
+from thegeodesy.numerics import Harmonics
+
+from pygeoid.fields import GravityModel
+from pygeoid.reductions import harmonic_reduction
 from pygeoid.geometry.coordinates.transform import geodetic_to_ellipsoidal
 from pygeoid.geometry.surfaces import Ellipsoid
 
@@ -90,30 +92,41 @@ def test_gravity_model_against_a_prescribed_zonal_difference():
     coeffs = np.zeros((2, 3, 3))
     coeffs[0, 0, 0] = 1
     coeffs[0, 2, 0] = -(0.00108263 + change) / np.sqrt(5)
-    model = GlobalGravityFieldModel(
-        coeffs * u.one, gm * u.m**3 / u.s**2, a * u.m, ell=ell
+    model = GravityModel(
+        name="zonal",
+        body="Earth",
+        tide_system=None,
+        coefficients=Harmonics.from_arrays(coeffs),
+        gm=gm * units.m**3 / units.s**2,
+        radius=a * units.m,
     )
     lat = np.array([0.0, -60.0, 30.0, -60.0])
     r = a + np.array([0.0, 800.0, 5000.0, 800.0])
-    points = Position.from_spherical(lat * u.deg, [12, 15, -90, 15] * u.deg, r * u.m)
+    result = harmonic_reduction(
+        model,
+        lat * units.deg,
+        [12, 15, -90, 15] * units.deg,
+        r * units.m,
+        reference=ell,
+    )
 
     p = (3 * np.sin(np.deg2rad(lat)) ** 2 - 1) / 2
     t = -gm / r * (a / r) ** 2 * change * p
     # Subtracting two degree-two terms close to 1e-3 to obtain 2e-7.
     assert_allclose(
-        model.anomalous_potential(points).to_value(u.m**2 / u.s**2),
+        result.disturbing.potential.m_as(units.m**2 / units.s**2),
         t,
         rtol=5e-12,
         atol=0,
     )
     assert_allclose(
-        model.gravity_disturbance_sa(points).to_value(u.mGal),
+        result.spherical_disturbance.m_as(units.mGal),
         3e5 * t / r,
         rtol=5e-12,
         atol=0,
     )
     assert_allclose(
-        model.gravity_anomaly_sa(points).to_value(u.mGal),
+        result.spherical_anomaly.m_as(units.mGal),
         1e5 * t / r,
         rtol=5e-12,
         atol=0,

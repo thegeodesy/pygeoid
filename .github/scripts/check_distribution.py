@@ -69,7 +69,8 @@ def main():
                     "from pygeoid.io import datasets; "
                     "assert datasets() and find_spec('pooch') is None; "
                     "from pygeoid.numerics.legendre import legendre; "
-                    "from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel",
+                    "from pygeoid.fields import GravityModel, evaluate_model; "
+                    "from pygeoid.reductions import harmonic_reduction",
                 ],
                 check=True,
                 env=environment,
