@@ -215,3 +215,21 @@ def test_shared_errors_against_off_axis_cartesian_difference():
     expected = (residual_change(step) - residual_change(-step)) / (2 * step)
     actual = result.residuals.values.covariance(scale).m_as(u.m / u.s**2)
     np.testing.assert_allclose(actual, expected, rtol=2e-8, atol=2e-13)
+
+
+def test_repeated_samples_cancel_unknown_model_error():
+    survey = data()
+    site = survey.sites.points["x"]
+    sites = FieldSites({"z": site, "x": site})
+    shared = Quantity(0.0, name="scale")
+    result = compare_gravity(
+        replace(survey, sites=sites),
+        MODEL,
+        coefficient_modes=[(MONO, shared)],
+        **OPTIONS,
+    )
+    q = result.prediction.values
+    assert q[1].nominal.magnitude == 0
+    assert not q[1].uncertainty.missing
+    assert q[0].uncertainty.missing == q[2].uncertainty.missing == ("scale",)
+    assert not (q[0] - q[2]).uncertainty.missing
