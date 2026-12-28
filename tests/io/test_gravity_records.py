@@ -1,5 +1,7 @@
 """Check the exchange contract using only the shared scientific types."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -12,6 +14,7 @@ from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch, Interval
 from thegeodesy.referencing.stations import (
     HeightAboveMark,
+    LocalTie,
     StationHistory,
     StationSegment,
 )
@@ -43,6 +46,34 @@ def sample(k, frame="F", x=6370999):
     )
 
 
+def mark(point):
+    return {
+        name: point[name] for name in ("station", "point", "height_datum", "history")
+    } | dict(ties=())
+
+
+def locate(point, label="report", offset=None):
+    origin = point["history"].at(point["epoch"])
+    return (offset or point["offset"]).locate(origin, point=f"{origin.id}/{label}")
+
+
+def reading(point, line):
+    sensor = HeightAboveMark(point["offset"].mark, 30 * u.cm)
+    return dict(
+        point=point["station"],
+        source=("file", line),
+        state=("relative", "01", "same"),
+        installation=("relative", "01", "loop", line),
+        accepted=True,
+        epoch=point["epoch"],
+        solution="test",
+        sensor_offset=sensor,
+        report_offset=point["offset"],
+        sensor=locate(point, "sensor", sensor),
+        report=locate(point),
+    )
+
+
 def absolute(key, q, **kwargs):
     point = sample(key, **kwargs)
     obs = ObservationVector([key], Quantity.stack([q]))
@@ -55,10 +86,12 @@ def absolute(key, q, **kwargs):
         tide_system="zero-tide",
         correction_basis="static",
         samples={key: point},
+        marks={key: mark(point)},
         observations=obs,
         parents=obs,
         evidence={
             key: dict(
+                report=locate(point),
                 acquisition_id="acq" + key,
                 observation_ids=("drop" + key,),
                 reference="test",
@@ -100,7 +133,7 @@ def reduced():
         0 * u.uGal, uncertainty=3
     )
     a, b = absolute("A", q[0]), absolute("B", q[1])
-    for key in ("samples", "evidence"):
+    for key in ("samples", "evidence", "marks"):
         a[key].update(b[key])
     a["parents"] = ObservationVector(["A", "B"], q)
     a["rows"] = dict(
@@ -146,14 +179,7 @@ def network():
         coefficients=[[-1.0, 1.0]],
     )
     data["evidence"] = {
-        k: dict(
-            point=k,
-            source=("file", i),
-            state=("relative", "01", "same"),
-            accepted=True,
-            epoch=data["samples"][k]["epoch"],
-        )
-        for i, k in enumerate("AB", 1)
+        k: reading(data["samples"][k], i) for i, k in enumerate("AB", 1)
     }
     return data
 
@@ -246,7 +272,9 @@ def test_conflicting_files(tmp_path, error):
     if error == "drop":
         other["evidence"]["B"]["observation_ids"] = ("dropA",)
     if error == "mark":
-        other["samples"]["B"] = sample("A", x=6370998)
+        other["samples"]["B"] = b = sample("A", x=6370998)
+        other["marks"]["B"] = mark(b)
+        other["evidence"]["B"]["report"] = locate(b)
     save_record(tmp_path / "a", first)
     save_record(tmp_path / "b", other)
     with pytest.raises(ValueError):
@@ -319,11 +347,8 @@ def test_two_fitted_endpoints_cancel_before_rounding(tmp_path):
     )
     data["samples"] = {k: sample(k) for k in "BC"}
     data["rows"]["line"]["samples"] = ("B", "C")
-    data["evidence"]["C"] = {
-        **data["evidence"]["A"],
-        "point": "C",
-        "source": ("file", 3),
-    }
+    data["marks"]["C"] = mark(data["samples"]["C"])
+    data["evidence"]["C"] = reading(data["samples"]["C"], 3)
     save_record(tmp_path / "tie", data)
     tie = read(tmp_path / "tie").observations.values[0]
     assert_allclose(tie.nominal.m_as(u.uGal), 10)
@@ -344,7 +369,12 @@ def test_each_file_must_declare_the_observable(tmp_path, key):
 @pytest.mark.parametrize("record", [network, reduced])
 def test_rotating_predictions_at_dated_reporting_heights(tmp_path, record):
     data = record()
-    data["samples"]["B"] = sample("B", x=6370999 + 100)
+    data["samples"]["B"] = b = sample("B", x=6370999 + 100)
+    data["marks"]["B"] = mark(b)
+    if record is network:
+        data["evidence"]["B"] = reading(b, 2)
+    else:
+        data["evidence"]["B"]["report"] = locate(b)
     save_record(tmp_path / "survey", data)
     survey = read(tmp_path / "survey")
     model = GravityModel(
@@ -385,7 +415,7 @@ def test_imported_row_cancels_shared_signed_error(tmp_path):
     data = absolute("A", values[0])
     for i, key in enumerate("BC", 1):
         record = absolute(key, values[i])
-        for label in ("samples", "evidence"):
+        for label in ("samples", "evidence", "marks"):
             data[label].update(record[label])
     data["parents"] = ObservationVector(tuple("ABC"), values)
     data["rows"] = {
@@ -418,7 +448,8 @@ def test_exchange_preserves_first_endpoint_and_parent_order(tmp_path):
     line = network()
     line["parents"] = ObservationVector(tuple("ABC"), q)
     line["samples"]["C"] = sample("C")
-    line["evidence"]["C"] = dict(line["evidence"]["A"], point="C", source=("file", 3))
+    line["marks"]["C"] = mark(line["samples"]["C"])
+    line["evidence"]["C"] = reading(line["samples"]["C"], 3)
     line["rows"] = {
         key: dict(kind="difference", samples=tuple(key), weights=(-1, 1))
         for key in ("CB", "AB")
@@ -488,3 +519,156 @@ def test_network_converts_parents_before_subtracting_instrument_zero(tmp_path):
     save_record(tmp_path / "altered", line)
     with pytest.raises(ValueError, match="reduction"):
         read(tmp_path / "altered")
+
+
+def moving_visit():
+    data = absolute("A", Quantity.exact(5 * u.uGal))
+    point = data["samples"]["A"]
+    year = Interval(31_557_600 * 10**9)
+    t = point["epoch"]
+    segment = replace(
+        point["history"].segments[0],
+        end=t + year + year,
+        velocity=[0.125, 0, 0] * u.m / u.year,
+    )
+    p = segment.site.position
+    delta = Quantity([2, 0, 0] * u.m, uncertainty=[0.01, 0, 0])
+    tie = LocalTie(
+        "A-bolt",
+        "pillar",
+        delta,
+        p.ellipsoid,
+        p.frame,
+        t + Interval(1000000000),
+        "survey",
+    )
+    data["marks"]["A"].update(history=StationHistory([segment]), ties=(tie,))
+
+    target = Site("pillar", replace(p, xyz=p.xyz + delta))
+    point.update(
+        history=StationHistory([replace(segment, site=target)]),
+        offset=HeightAboveMark("pillar", 1 * u.m),
+        epoch=t + year,
+    )
+    data["evidence"]["A"].update(start=t + year, end=t + year, report=locate(point))
+    return data
+
+
+def test_tied_moving_mark_preserves_motion_once_and_tie_error(tmp_path):
+    save_record(tmp_path / "tied", moving_visit())
+    sites = read(tmp_path / "tied").sites
+    # One Julian year of motion plus the 2 m tie and 1 m reporting height.
+    assert_allclose(
+        sites.xyz.nominal.m_as(u.m).ravel(), [6371002.125, 0, 0], rtol=0, atol=1e-9
+    )
+    assert_allclose(
+        sites.xyz.uncertainty.std.m_as(u.m).ravel(), [0.01, 0, 0], rtol=1e-14, atol=0
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["marks", "tie", "response", "epoch", "height", "segment", "station", "report"],
+)
+def test_reject_altered_occupation_geometry(tmp_path, error):
+    data = moving_visit()
+    original = data["marks"]["A"]
+    (tie,) = original["ties"]
+    if error == "marks":
+        del data["marks"]
+    elif error == "tie":
+        original["ties"] = (replace(tie, delta=[3, 0, 0] * u.m),)
+    elif error == "response":
+        reversed_error = (-tie.delta).with_nominal(tie.delta.nominal)
+        original["ties"] = (replace(tie, delta=reversed_error),)
+    elif error == "epoch":
+        original["ties"] = (replace(tie, epoch=original["history"].segments[0].end),)
+    elif error == "segment":
+        original["ties"] = (tie, tie)
+    elif error == "height":
+        data["samples"]["A"]["offset"] = HeightAboveMark("pillar", 1.25 * u.m)
+    elif error == "station":
+        original["station"] = "B"
+    else:
+        data["evidence"]["A"]["report"] = locate(sample("A"))
+    save_record(tmp_path / "changed", data)
+    with pytest.raises(ValueError):
+        read(tmp_path / "changed")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "missing",
+        "sensor",
+        "report",
+        "height",
+        "solution",
+        "installation",
+        "state",
+        "continuity",
+        "datum",
+        "break",
+    ],
+)
+def test_replay_rejected_reading_outside_tie_endpoints(tmp_path, error):
+    data = network()
+    point = sample("C")
+    data["marks"]["C"] = mark(point)
+    rejected = reading(point, 3)
+    rejected["accepted"] = False
+    data["evidence"]["extra"] = rejected
+    save_record(tmp_path / "network", data)
+    group = read(tmp_path / "network")
+    assert group.rows["line"].parents == ("A", "B")
+    assert len(group.sites.ids) == 2
+
+    if error == "missing":
+        del data["marks"]["C"]
+    elif error == "height":
+        changed = HeightAboveMark("C-bolt", Quantity(1 * u.m, uncertainty=0.01))
+        rejected.update(report_offset=changed, report=locate(point, offset=changed))
+    elif error == "solution":
+        rejected["solution"] = "second"
+    elif error == "state":
+        rejected["state"] = rejected["state"][:2]
+    elif error == "continuity":
+        rejected["state"] = (*rejected["state"][:2], "")
+    elif error == "installation":
+        rejected["installation"] = data["evidence"]["A"]["installation"]
+    elif error == "datum":
+        data["marks"]["C"]["height_datum"] = "other"
+    elif error == "break":
+        t = point["epoch"] + Interval(1)
+        (segment,) = point["history"].segments
+        segments = [replace(segment, end=t), replace(segment, start=t)]
+        point.update(history=StationHistory(segments), epoch=t)
+        data["marks"]["C"] = mark(point)
+        rejected.update(reading(point, 3), accepted=False)
+    else:
+        rejected[error + "_offset"] = HeightAboveMark("C-bolt", 0.7 * u.m)
+
+    save_record(tmp_path / "altered", data)
+    with pytest.raises(ValueError):
+        read(tmp_path / "altered")
+
+
+def test_conflicting_tie_reference_across_files(tmp_path):
+    a = moving_visit()
+    b = moving_visit()
+    # Keep the target and all its source identities unchanged. Only the
+    # reference for the measured displacement changes between files.
+    b["samples"] = dict(B=a["samples"]["A"])
+    b["marks"] = dict(B=dict(a["marks"]["A"]))
+    (tie,) = b["marks"]["B"]["ties"]
+    b["marks"]["B"]["ties"] = (replace(tie, reference="different"),)
+    b["evidence"] = dict(
+        B=dict(a["evidence"]["A"], acquisition_id="acqB", observation_ids=("dropB",))
+    )
+    b["observations"] = b["parents"] = ObservationVector(["B"], a["parents"].values)
+    b["rows"] = dict(B=dict(kind="absolute", samples=("B",), weights=(1.0,)))
+    save_record(tmp_path / "a", a)
+    save_record(tmp_path / "b", b)
+    read(tmp_path / "b")
+    with pytest.raises(ValueError, match="Conflicting mark"):
+        read([tmp_path / "a", tmp_path / "b"])
