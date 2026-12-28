@@ -81,6 +81,7 @@ def test_selected_editions_and_independent_offline_replay(tmp_path, monkeypatch)
     assert not (root / entries[3].file.filename).exists()
     save_record(root / "manifest", DatasetManifest([r.dataset.file for r in retrieved]))
     moved = root.rename(tmp_path / "moved")
+    monkeypatch.setitem(sys.modules, "pooch", None)
     checked = verify_datasets(selected, root=moved)
     assert fetch_datasets(selected, root=moved, downloader=download) == checked
     assert len(requests) == 3
@@ -109,3 +110,19 @@ def test_failed_transport_never_publishes_partial_input(tmp_path):
             [(d.file.id, d.file.edition)], root=tmp_path, downloader=incomplete
         )
     assert not (tmp_path / d.file.filename).exists()
+
+
+def test_local_name_and_streaming_profile(tmp_path):
+    from pygeoid.io.regional import inspect_records
+    import os
+
+    path=tmp_path/("survey.csv" if os.name=="nt" else "survey:2026.dat")
+    payload=b"37 253 2221.10 979220.342 746 9999\n"
+    path.write_bytes(payload)
+    source=datasets()[0]
+    file=replace(source.file,size=len(payload),sha256=sha256(payload).hexdigest())
+    assert replace(source,file=file).verify_local(path)==path
+    assert inspect_records("colorado.land",path)["unknown_years"]==1
+    path.write_bytes(payload.replace(b"2221.10",b"nan"))
+    with pytest.raises(ValueError):
+        inspect_records("colorado.land",path)

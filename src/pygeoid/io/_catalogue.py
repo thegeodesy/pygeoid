@@ -1,7 +1,7 @@
 """Offline regional catalogue and explicit acquisition of original files."""
 
 from collections.abc import Mapping, Set
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from thegeodesy.data import DatasetFile, DatasetManifest
@@ -48,8 +48,7 @@ class Dataset:
         Return its absolute Path. Size or digest mismatches raise ValueError.
         Missing files raise FileNotFoundError. No bytes are changed.
         """
-        path = Path(path)
-        return replace(self.file, filename=path.name).verify(path.parent)
+        return self.file.verify_path(path)
 
 
 @dataclass(frozen=True, slots=True)

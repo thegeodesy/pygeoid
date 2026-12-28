@@ -41,6 +41,33 @@ def main():
             check=True,
             env=environment,
         )
+        if args.project == "pygeoid":
+            subprocess.run(
+                [
+                    str(python),
+                    "-I",
+                    "-c",
+                    "from importlib.util import find_spec; "
+                    "from pygeoid.io import datasets; "
+                    "assert datasets() and find_spec('pooch') is None; "
+                    "from pygeoid.numerics.legendre import legendre; "
+                    "from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel",
+                ],
+                check=True,
+                env=environment,
+            )
+            subprocess.run(
+                [
+                    "uv",
+                    "pip",
+                    "install",
+                    "--python",
+                    str(python),
+                    f"{artifacts[0]}[harmonics,fetch]",
+                ],
+                check=True,
+                env=environment,
+            )
         shutil.copytree(
             repository / "tests",
             work / "tests",

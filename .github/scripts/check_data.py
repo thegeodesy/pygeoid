@@ -1,11 +1,10 @@
 """Bounded, explicitly invoked checks for pinned public regional inputs."""
 
 import argparse
-import tempfile
 from hashlib import sha256
-from pathlib import Path
 from time import monotonic
-from urllib.request import Request, urlopen
+
+from thegeodesy.data import probes
 
 # SHA-256 of the first 1024 bytes. A sample is never a full integrity check.
 _PREFIX = {
@@ -27,44 +26,30 @@ _PREFIX = {
 }
 
 
-def transfer(url, output, *, size, full, prefix):
-    """Read at most one sample or the pinned size and one trailing byte."""
-    headers = {} if full else {"Range": "bytes=0-1023"}
-    with urlopen(Request(url, headers=headers), timeout=45) as response:
-        if response.status not in ({200} if full else {200, 206}):
-            raise ValueError("Unexpected provider response")
-        if not response.geturl().startswith("https://"):
-            raise ValueError("Unexpected redirect")
-        sample = response.read(min(1024, size))
-        expected = f"bytes 0-{len(sample) - 1}/{size}"
-        if response.status == 206 and response.headers.get("Content-Range") != expected:
-            raise ValueError("Unexpected provider range")
-        if len(sample) != min(size, 1024) or sha256(sample).hexdigest() != prefix:
-            raise ValueError("Provider sample does not match registered bytes")
-        if not full:
-            return
-        with Path(output).open("wb") as stream:
-            total = stream.write(sample)
-            while chunk := response.read(min(65536, size + 1 - total)):
-                total += len(chunk)
-                if total > size:
-                    raise ValueError("Transfer exceeds registered size")
-                stream.write(chunk)
+def sample_prefix(url, *, size, prefix):
+    """Request only the prefix for daily or weekly availability checks."""
+    sample = probes.sample(url, project="PyGeoid", max_bytes=1024, size=size)
+    _validate_prefix(sample, size, prefix)
+    return sample
 
 
-def check(item, full):
-    from pygeoid.io import fetch_datasets
+def _validate_prefix(sample, size, prefix):
+    if b'type="password"' in sample.lower() or b"access denied" in sample.lower():
+        raise PermissionError("Provider authentication required")
+    if len(sample) != min(size, 1024) or sha256(sample).hexdigest() != prefix:
+        raise ValueError("Provider sample does not match registered bytes")
 
+
+def check(item, full, *, inspect=None):
     f = item.file
     if not full:
-        transfer(f.url, None, size=f.size, full=False, prefix=_PREFIX[f.id])
-        return
+        return sample_prefix(f.url, size=f.size, prefix=_PREFIX[f.id])
 
-    def bounded(url, output, pooch):
-        transfer(url, output, size=f.size, full=True, prefix=_PREFIX[f.id])
-
-    with tempfile.TemporaryDirectory() as root:
-        fetch_datasets([(f.id, f.edition)], root=root, downloader=bounded)
+    with probes.verified_file(f) as path:
+        with path.open("rb") as stream:
+            _validate_prefix(stream.read(1024), f.size, _PREFIX[f.id])
+        if inspect is not None:
+            return inspect(path)
 
 
 def main():
