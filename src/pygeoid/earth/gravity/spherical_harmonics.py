@@ -7,23 +7,40 @@ import warnings
 import numpy as np
 from joblib import Parallel, delayed
 
+from pygeoid.conventions import units as u
 from pygeoid.numerics.legendre import lplm, lplm_d1
 
 np.seterr(over="raise")
 
 
-def expand_parallel(x, q, *args):
-    nlat = x.shape[0]
-    # parallel only if there are more than one circle
-    if nlat > 1:
-        values = np.array(
-            Parallel(n_jobs=-1)(
-                delayed(expand_circle)(x[i], q[i], *args) for i in range(nlat)
-            )
+def _longitude_terms(longitudes, degrees):
+    angles = longitudes[:, None] * degrees
+    return np.array([np.cos(angles), np.sin(angles)])
+
+
+def expand_parallel(x, q, lon, degrees, in_coeff_func, sum_func, *args):
+    """Evaluate rows, sharing longitude terms only for a common meridian grid."""
+    shared = None
+    if np.all(lon == lon[:1]):
+        shared = _longitude_terms(lon[0], degrees)
+
+    def row(i):
+        terms = shared if shared is not None else _longitude_terms(lon[i], degrees)
+        return expand_circle(
+            x[i],
+            q[i],
+            in_coeff_func,
+            sum_func,
+            len(degrees) - 1,
+            degrees,
+            *args[:-1],
+            terms,
+            args[-1],
         )
-    else:
-        values = np.array([expand_circle(x[i], q[i], *args) for i in range(nlat)])
-    return values
+
+    if len(lon) == 1:
+        return np.array([row(0)])
+    return np.array(Parallel(n_jobs=-1)(delayed(row)(i) for i in range(len(lon))))
 
 
 def expand_circle(x, q, in_coeff_func, sum_func, *args):
@@ -42,30 +59,26 @@ def expand_circle(x, q, in_coeff_func, sum_func, *args):
 
 
 def common_precompute(lat, lon, r, r0, lmax):
+    """Keep the broadcast shape while arranging the last axis into rows."""
+    lat, lon, r = np.broadcast_arrays(lat, lon, r, subok=True)
+    if not lat.size:
+        raise ValueError("At least one evaluation site is required.")
+    width = lat.shape[-1] if lat.ndim else 1
+    lat_rows, lon_rows, radii = (a.reshape(-1, width) for a in (lat, lon, r))
 
-    lat = np.atleast_2d(lat)
-    lon = np.atleast_2d(lon)
-    r = np.atleast_2d(r)
+    # A circle admits one Legendre expansion only at fixed latitude and radius.
+    if np.all(lat_rows == lat_rows[:, :1]) and np.all(radii == radii[:, :1]):
+        lat_rows = lat_rows[:, 0]
+        radii = radii[:, 0]
 
-    degrees = np.arange(lmax + 1)
-    m = np.atleast_2d(lon[0]).T * degrees
-
-    cosin = np.array([np.cos(m), np.sin(m)])
-
-    if np.allclose(r[:, 0, None], r):
-        ri = 1 / r[:, 0]
-        x = np.sin(lat[:, 0])
-    else:
-        ri = 1 / r
-        x = np.sin(lat)
-
-    q = np.asarray(r0 * ri)
+    x = np.sin(lat_rows)
+    q = u.Quantity(r0 / radii).to_value(u.one)
 
     if np.any(q > 1.01):
         warnings.filterwarnings("once")
         warnings.warn("Possible singularity in downward continuation, r << r0")
 
-    return lat, lon, degrees, cosin, x, q
+    return lat, lon_rows, np.arange(lmax + 1), x, q
 
 
 def in_coeff_potential(x, q, lmax, degrees):
