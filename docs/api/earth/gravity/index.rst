@@ -4,7 +4,7 @@ Gravity (`pygeoid.earth.gravity`)
 .. automodule:: pygeoid.earth.gravity
 
 Normal fields and level ellipsoids are provided by
-``thegeodesy.gravity``. The global model uses its GRS80 field by default.
+``thegeodesy.gravity``. Select the normal field explicitly for reductions.
 
 Centrifugal Potential (`pygeoid.earth.gravity.centrifugal`)
 -----------------------------------------------------------
@@ -13,22 +13,26 @@ Centrifugal Potential (`pygeoid.earth.gravity.centrifugal`)
    :members:
    :inherited-members:
 
-Global Gravity Field Model (`pygeoid.earth.gravity.ggm`)
---------------------------------------------------------
+Global Gravity Field Model (`pygeoid.fields`)
+---------------------------------------------
 
-.. autoclass:: pygeoid.earth.gravity.ggm.GlobalGravityFieldModel
+.. autoclass:: pygeoid.fields.GravityModel
    :members:
-   :inherited-members:
 
-.. autoclass:: pygeoid.earth.gravity.ggm.SHGravPotential
+.. autoclass:: pygeoid.fields.ModelEvaluation
    :members:
-   :inherited-members:
 
-Spherical-Harmonic Gravity Helpers (`pygeoid.earth.gravity.spherical_harmonics`)
---------------------------------------------------------------------------------
+.. autofunction:: pygeoid.fields.evaluate_model
 
-.. automodule:: pygeoid.earth.gravity.spherical_harmonics
+.. autofunction:: pygeoid.fields.convert_tide
+
+Spherical-Harmonic Gravity Helpers (`pygeoid.reductions`)
+---------------------------------------------------------
+
+.. autoclass:: pygeoid.reductions.HarmonicReduction
    :members:
+
+.. autofunction:: pygeoid.reductions.harmonic_reduction
 
 Gravity Integrals (`pygeoid.earth.gravity.integrals`)
 -----------------------------------------------------

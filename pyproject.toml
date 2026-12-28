@@ -27,6 +27,7 @@ dependencies = [
   "numpy",
   "scipy",
   "pyproj",
+  "pyerfa>=2",
   "astropy",
   "pandas",
   "joblib",

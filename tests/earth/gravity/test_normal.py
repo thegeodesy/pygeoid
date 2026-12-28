@@ -173,12 +173,7 @@ def test_height_dependence_uses_geodetic_latitude():
 
 
 def test_pure_shape_is_not_a_normal_field():
-    from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel
+    from pygeoid.reductions import harmonic_reduction
 
     with pytest.raises(TypeError, match="LevelEllipsoid"):
-        GlobalGravityFieldModel(
-            np.zeros((2, 3, 3)) * u.one,
-            3986005e8 * u.m**3 / u.s**2,
-            6378137 * u.m,
-            ell=SURFACE,
-        )
+        harmonic_reduction(None, 0, 0, 0, reference=SURFACE)
