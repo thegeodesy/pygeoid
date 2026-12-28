@@ -502,7 +502,7 @@ class GlobalGravityFieldModel:
         """
 
         dapot_lat = self._anomalous._derivative(position, "lat")
-        dapot_lon = self._anomalous._derivative(position, "lon")
+        east = self._anomalous._derivative(position, "east")
         dapot_rad = self._anomalous._derivative(position, "r")
 
         geod = _Geodetic.from_cartesian(position.cartesian, ellipsoid=self._surface)
@@ -510,8 +510,7 @@ class GlobalGravityFieldModel:
 
         gamma = self._reference_gravity(position)
 
-        denom_eta = gamma * sph.radius * _np.cos(sph.lat)
-        eta = -(dapot_lon / denom_eta) * u.rad
+        eta = -east / gamma * u.rad
 
         nu = geod.lat - sph.lat
         cnu = _np.cos(nu)
@@ -525,7 +524,7 @@ class GlobalGravityFieldModel:
     def vertical_deflection_ew(self, position) -> u.arcsec:
         """Return east-west component of the DoV.
 
-        This is the east-west component of the gravimetric deflection of the vertical.
+        At the poles the supplied meridian defines east.
         It is the east-west component of the angle between the vector of gravity and
         the vector of normal gravity both at the same point (h,λ,φ).
 
@@ -553,22 +552,14 @@ class GlobalGravityFieldModel:
 
         """
 
-        dapot_lon = self._anomalous._derivative(position, "lon")
-
-        sph = position.represent_as("spherical")
-
-        gamma = self._reference_gravity(position)
-
-        denom = gamma * sph.radius * _np.cos(sph.lat)
-        eta = (-dapot_lon / denom) * u.rad
-
-        return eta
+        east = self._anomalous._derivative(position, "east")
+        return -east / self._reference_gravity(position) * u.rad
 
     @u.quantity_input
     def vertical_deflection_ns(self, position) -> u.arcsec:
         """Return north-south component of the DoV.
 
-        This is the north-south component of the gravimetric deflection of the vertical.
+        At the poles the supplied meridian defines north.
         It is the north-south component of the angle between the vector of gravity and
         the vector of normal gravity both at the same point (h,λ,φ).
 
@@ -695,19 +686,21 @@ class SHGravPotential(_PotentialBase):
         if variable in ("lat", "latitude"):
             args = (
                 _expand.in_coeff_lat_derivative,
-                _expand.sum_lat_derivative,
+                _expand.sum_potential,
                 self._coeffs.coeffs,
             )
-            factor = self._coeffs.gm * ri * _np.cos(lat)
-        elif variable in ("lon", "longitude", "long"):
-            m_coeff = _np.tile(degrees, (self._coeffs.lmax + 1, 1))
+            factor = self._coeffs.gm * ri
+        elif variable in ("lon", "longitude", "long", "east"):
             args = (
                 _expand.in_coeff_lon_derivative,
                 _expand.sum_lon_derivative,
-                m_coeff,
                 self._coeffs.coeffs,
             )
-            factor = -self._coeffs.gm * ri
+            if variable == "east":
+                factor = -self._coeffs.gm * ri**2
+            else:
+                c = _np.where(abs(lat.to_value(u.rad)) == _np.pi / 2, 0.0, _np.cos(lat))
+                factor = -self._coeffs.gm * ri * c
         elif variable in ("distance", "radius", "r", "radial"):
             args = (
                 _expand.in_coeff_r_derivative,
@@ -744,7 +737,7 @@ class SHGravPotential(_PotentialBase):
 
     @u.quantity_input
     def lat_derivative(self, position):
-        """Return latitudinal derivative of the potential.
+        """Return the latitude derivative along the supplied meridian.
 
         Parameters
         ----------
@@ -766,7 +759,7 @@ class SHGravPotential(_PotentialBase):
 
     @u.quantity_input
     def lon_derivative(self, position):
-        """Return longitudinal derivative of the potential.
+        """Return the longitude derivative, zero on the rotation axis.
 
         Parameters
         ----------
@@ -798,11 +791,9 @@ class SHGravPotential(_PotentialBase):
             sph.lat, sph.lon, sph.radius, self._coeffs.r0, self._coeffs.lmax
         )
 
-        m_coeff = _np.tile(degrees, (self._coeffs.lmax + 1, 1))
         args = (
             _expand.in_coeff_gradient,
             _expand.sum_gradient,
-            m_coeff,
             self._coeffs.coeffs,
         )
 
@@ -812,14 +803,13 @@ class SHGravPotential(_PotentialBase):
 
         ri = 1 / sph.radius
         gmri = self._coeffs.gm * ri
-        clat = _np.cos(lat)
-
-        lat_d = gmri * clat * values[..., 0]
+        lat_d = gmri * values[..., 0]
         lon_d = -gmri * values[..., 1]
         rad_d = -self._coeffs.gm * ri**2 * values[..., 2]
 
         out = SphericalDifferential(
-            d_lon=lon_d / (sph.radius * _np.cos(sph.lat)) ** 2 * u.rad,
+            # East already contains the longitude metric factor.
+            d_lon=lon_d / (sph.radius**2 * _np.cos(sph.lat)) * u.rad,
             d_lat=lat_d / sph.radius**2 * u.rad,
             d_distance=rad_d,
         )
