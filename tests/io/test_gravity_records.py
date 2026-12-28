@@ -1,0 +1,298 @@
+"""Check the exchange contract using only the shared scientific types."""
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+from thegeodesy import u
+from thegeodesy.data import ObservationVector
+from thegeodesy.data.records import save_record
+from thegeodesy.geometry import Ellipsoid, Position, Site
+from thegeodesy.metrology import Quantity, propagate
+from thegeodesy.referencing import Epoch, Interval
+from thegeodesy.referencing.stations import (
+    HeightAboveMark,
+    StationHistory,
+    StationSegment,
+)
+
+from pygeoid.fields import GravityRow
+from pygeoid.io import read_gravity
+
+
+def read(paths):
+    return read_gravity(paths, tide_system="zero tide", correction_basis="static")
+
+
+def sample(k, frame="F", x=6370999):
+    t = Epoch.from_iso("2025-01-01", scale="utc")
+    surface = Ellipsoid("sphere", "Earth", 6371 * u.km, 0)
+    p = Position([x, 0, 0] * u.m, surface, frame, t)
+    mark = Site(k + "-bolt", p)
+    solution = StationSegment(
+        mark, [0, 0, 0] * u.m / u.year, t, t + Interval(86400 * 10**9), "test"
+    )
+    return dict(
+        station=k,
+        point="bolt",
+        height_datum="mark",
+        history=StationHistory([solution]),
+        epoch=t,
+        offset=HeightAboveMark(mark.id, 1 * u.m),
+    )
+
+
+def absolute(key, q, **kwargs):
+    point = sample(key, **kwargs)
+    obs = ObservationVector([key], Quantity.stack([q]))
+    return dict(
+        schema="gravity-observations/1",
+        direction="downward",
+        tide_system="zero-tide",
+        correction_basis="static",
+        samples={key: point},
+        observations=obs,
+        parents=obs,
+        evidence={
+            key: dict(
+                acquisition_id="acq" + key,
+                observation_ids=("drop" + key,),
+                reference="test",
+                instrument="meter",
+                start=point["epoch"],
+                end=point["epoch"],
+                drops=None,
+            )
+        },
+        rows={key: dict(kind="absolute", samples=(key,), weights=(1.0,))},
+        reduction=dict(kind="occupations"),
+    )
+
+
+def test_read_many_and_cross_covariance(tmp_path):
+    zero = Quantity(0 * u.uGal, uncertainty=2)
+    for k, g in zip("AB", [10, 13], strict=True):
+        data = absolute(k, zero + Quantity(g * u.uGal, uncertainty=1))
+        save_record(tmp_path / k, data)
+
+    group = read([tmp_path / "B", tmp_path / "A"])
+    q = group.observations.values
+    assert group.observations.ids == ("B", "A")
+    assert group.rows["B"].parents == ("acqB",)
+    assert [point.id for point in group.sites.points.values()] == [
+        "B-bolt/report",
+        "A-bolt/report",
+    ]
+    assert_allclose(group.sites.radii.nominal.m_as(u.m), 6371000, rtol=0, atol=1e-9)
+    assert_allclose(q.nominal.m_as(u.uGal), [13, 10])
+    assert_allclose(q.covariance(q).m_as(u.uGal**2), [[5, 4], [4, 5]])
+    with pytest.raises(ValueError, match="Reused"):
+        read([tmp_path / "A"] * 2)
+
+
+def reduced():
+    q = Quantity([5, 11] * u.uGal, uncertainty=[1, 2]) + Quantity(
+        0 * u.uGal, uncertainty=3
+    )
+    a, b = absolute("A", q[0]), absolute("B", q[1])
+    for key in ("samples", "evidence"):
+        a[key].update(b[key])
+    a["parents"] = ObservationVector(["A", "B"], q)
+    a["rows"] = dict(
+        line=dict(kind="difference", samples=("A", "B"), weights=(-1, 1)),
+        level=dict(kind="mean", samples=("B", "A"), weights=(0.75, 0.25)),
+    )
+    values = Quantity.stack([q[1] - q[0], 0.25 * q[0] + 0.75 * q[1]])
+    a["observations"] = ObservationVector(["line", "level"], values)
+    return a
+
+
+def test_fixed_operator_and_model_sources(tmp_path):
+    save_record(tmp_path / "rows", reduced())
+    data = read(tmp_path / "rows")
+    assert_allclose(data.matrix.toarray(), [[-1, 1], [0.25, 0.75]])
+    zero = Quantity(0 * u.uGal)
+    model = ObservationVector(
+        data.sites.ids, Quantity.exact([0.003, 0.007] * u.mGal) + zero
+    )
+
+    prediction = data.apply(model)
+    q = prediction.values
+    assert prediction.ids == ("line", "level")
+    assert_allclose(q.nominal.m_as(u.uGal), [4, 6], rtol=0, atol=1e-14)
+    assert not q[0].uncertainty.missing
+    assert q[1].uncertainty.missing
+    assert not (q[1] - zero).uncertainty.missing
+    with pytest.raises(ValueError, match="site order"):
+        data.apply(model.take(model.ids[::-1]))
+
+
+def network():
+    data = reduced()
+    q = data["parents"].values
+    data["observations"] = ObservationVector(["line"], Quantity.stack([q[1] - q[0]]))
+    del data["rows"]["level"]
+    data["reduction"] = dict(
+        kind="network",
+        datum="A",
+        labels=(("gravity", "B"),),
+        parameters=data["observations"].values,
+        centres_ugal=[5.0, 5.0],
+        coefficients=[[-1.0, 1.0]],
+    )
+    data["evidence"] = {
+        k: dict(
+            point=k,
+            source=("file", i),
+            state=("relative", "01", "same"),
+            accepted=True,
+            epoch=data["samples"][k]["epoch"],
+        )
+        for i, k in enumerate("AB", 1)
+    }
+    return data
+
+
+def test_network_direction_and_parent_decisions(tmp_path):
+    data = network()
+    save_record(tmp_path / "line", data)
+    g = read(tmp_path / "line")
+    assert g.rows["line"].parents == ("A", "B")
+    assert_allclose(g.observations.values.nominal.m_as(u.uGal), [6])
+    data["rows"]["line"]["samples"] = ("B", "A")
+    save_record(tmp_path / "reverse", data)
+    with pytest.raises(ValueError, match="direction"):
+        read(tmp_path / "reverse")
+    data["evidence"]["B"]["accepted"] = False
+    save_record(tmp_path / "edited", data)
+    with pytest.raises(ValueError, match="accepted"):
+        read(tmp_path / "edited")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "direction",
+        "tide_system",
+        "correction_basis",
+        "schema",
+        "height",
+        "reference",
+        "value",
+        "source",
+        "order",
+        "epoch",
+    ],
+)
+def test_incompatible_or_inconsistent_records(tmp_path, error):
+    data = reduced()
+    if error == "height":
+        data["samples"]["B"]["offset"] = HeightAboveMark("A-bolt", 1 * u.m)
+    elif error == "reference":
+        del data["evidence"]["A"]["reference"]
+    elif error == "order":
+        data["rows"]["line"]["samples"] = ("B", "A")
+    elif error == "epoch":
+        data["samples"]["A"]["epoch"] += Interval(1)
+    elif error in ("source", "value"):
+        obs = data["observations"]
+        q = obs.values
+        new = q + 1 * u.uGal if error == "value" else Quantity(q.nominal, uncertainty=1)
+        data["observations"] = ObservationVector(obs.ids, new)
+    else:
+        data[error] = "other"
+
+    save_record(tmp_path / "wrong", data)
+    with pytest.raises(ValueError):
+        read(tmp_path / "wrong")
+
+
+@pytest.mark.parametrize("error", ["frame", "mark", "drop"])
+def test_conflicting_files(tmp_path, error):
+    q = Quantity(1 * u.uGal, uncertainty=1)
+    first = absolute("A", q)
+    other = absolute("B", q, frame="G" if error == "frame" else "F")
+    if error == "drop":
+        other["evidence"]["B"]["observation_ids"] = ("dropA",)
+    if error == "mark":
+        other["samples"]["B"] = sample("A", x=6370998)
+    save_record(tmp_path / "a", first)
+    save_record(tmp_path / "b", other)
+    with pytest.raises(ValueError):
+        read([tmp_path / "a", tmp_path / "b"])
+
+
+@pytest.mark.parametrize(
+    "kind,weights",
+    [
+        ("difference", (1, -1)),
+        ("mean", (0.8, 0.3)),
+        ("absolute", (1, 0)),
+        ("mean", (np.nan, 0)),
+    ],
+)
+def test_invalid_weights(kind, weights):
+    with pytest.raises(ValueError):
+        GravityRow(kind, ("A", "B"), weights, ("parent",))
+
+
+def test_network_rejects_hidden_zero_and_inconsistent_level(tmp_path):
+    data = network()
+    data["reduction"]["centres_ugal"] = [5.0, 7.0]
+    obs = data["observations"]
+    data["observations"] = ObservationVector(obs.ids, obs.values - 2 * u.uGal)
+    save_record(tmp_path / "centres", data)
+    with pytest.raises(ValueError, match="instrument zero"):
+        read(tmp_path / "centres")
+
+    data = network()
+    data["samples"]["B"]["offset"] = HeightAboveMark("B-bolt", 12 * u.m)
+    save_record(tmp_path / "height", data)
+    with pytest.raises(ValueError, match="reporting height"):
+        read(tmp_path / "height")
+
+
+@pytest.mark.parametrize(
+    "accepted,weight", [("false", 1.0), (True, -3.0), (False, 1.0), (True, 0.5)]
+)
+def test_bad_drop_weight(tmp_path, accepted, weight):
+    data = reduced()
+    data["evidence"]["A"]["drops"] = (
+        dict(
+            id="dropA",
+            epoch=data["samples"]["A"]["epoch"],
+            accepted=accepted,
+            weight=weight,
+        ),
+    )
+    save_record(tmp_path / "drops", data)
+    with pytest.raises(ValueError, match="weight"):
+        read(tmp_path / "drops")
+
+
+def test_two_fitted_endpoints_cancel_before_rounding(tmp_path):
+    data = network()
+    q = Quantity([0, 6, 16] * u.uGal, uncertainty=1.3)
+    data["parents"] = ObservationVector(tuple("ABC"), q)
+    delta = 2.0**-50
+    gain = np.array([[-1.0, 1.0, 0.0], [-1.0 + delta, 0.0, 1.0]])
+    beta = propagate([6, 16] * u.uGal, (q, gain))
+    data["reduction"].update(
+        labels=(("gravity", "B"), ("gravity", "C")),
+        parameters=beta,
+        coefficients=[(gain[1] - gain[0]).tolist()],
+        centres_ugal=[0.0] * 3,
+    )
+    data["observations"] = ObservationVector(
+        ["line"], Quantity.stack([beta[1] - beta[0]])
+    )
+    data["samples"] = {k: sample(k) for k in "BC"}
+    data["rows"]["line"]["samples"] = ("B", "C")
+    data["evidence"]["C"] = {
+        **data["evidence"]["A"],
+        "point": "C",
+        "source": ("file", 3),
+    }
+    save_record(tmp_path / "tie", data)
+    tie = read(tmp_path / "tie").observations.values[0]
+    assert_allclose(tie.nominal.m_as(u.uGal), 10)
+    assert_allclose(tie.uncertainty.std.m_as(u.uGal), 1.3 * np.sqrt(2), rtol=1e-14)
