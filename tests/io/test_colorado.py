@@ -9,7 +9,7 @@ from thegeodesy.data import ObservationVector
 from thegeodesy.metrology import Quantity
 
 from pygeoid import u
-from pygeoid.io import _catalogue, datasets, read_colorado_land
+from pygeoid.io import _catalogue, datasets, read_colorado_land, read_gravd_ms05
 
 LAND = (
     " 39.125 253.875 1980.50 979010.125 0042 9999\n"
@@ -144,3 +144,118 @@ def test_land_metadata_remains_paired(original):
         replace(land, year_codes=("9999", "3000", "1971"))
     with pytest.raises(TypeError):
         replace(land, year_codes=list(land.year_codes))
+
+
+HEADER = "block,line,time(YYYYMMDDHHMMSS.SSS),lat(deg),lon(deg),h(m),g (mGal)  \n"
+AIR = (
+    HEADER
+    + "MS05,005,20160901010203000,37.75,-108.25,6000.125,978050.0125\n"
+    + "MS05,005,20160901010203001,37.75,-108.24,6000.124,978050.0124\n"
+    + "MS05,105,20160901010203000,36.5,-107.25,5200.875,978120.80\n"
+)
+
+
+def test_ms05_identity_precision_and_processing(original):
+    path = original(AIR, "colorado.ms05")
+    data = read_gravd_ms05(path)
+    r = data.readings
+
+    # A floating-point conversion would merge the first two labels.
+    assert float(data.time_labels[0]) == float(data.time_labels[1])
+    assert data.block == "MS05"
+    assert data.line_ids == ("005", "005", "105")
+    assert data.time_labels == (
+        "20160901010203000",
+        "20160901010203001",
+        "20160901010203000",
+    )
+    assert r.gravity.ids == (
+        "005/20160901010203000",
+        "005/20160901010203001",
+        "105/20160901010203000",
+    )
+    assert not any(r.gravity.mask)
+    np.testing.assert_array_equal(r.latitude.nominal.m_as(u.deg), [37.75, 37.75, 36.5])
+    np.testing.assert_array_equal(
+        r.longitude.nominal.m_as(u.deg), [-108.25, -108.24, -107.25]
+    )
+    np.testing.assert_array_equal(
+        r.height.values.nominal.m_as(u.m), [6000.125, 6000.124, 5200.875]
+    )
+    np.testing.assert_array_equal(
+        r.gravity.values.nominal.m_as(u.mGal), [978050.0125, 978050.0124, 978120.80]
+    )
+    assert r.height.reference.kind == "ellipsoidal"
+    assert "IGS08" in r.height.reference.datum
+    assert r.height.reference.tide is None
+    assert r.gravity.values.uncertainty.missing == ("colorado.ms05 gravity",)
+    assert "median debiasing" in r.processing and "1 Hz" in r.processing
+    assert r.source.id == "colorado.ms05"
+    assert r.source.edition == "median-debiased-1hz"
+    assert r.source.sha256 == sha256(path.read_bytes()).hexdigest()
+
+    with pytest.raises(ValueError, match="per observation"):
+        replace(data, time_labels=data.time_labels[:-1])
+    with pytest.raises(ValueError, match="observation ID"):
+        replace(data, line_ids=data.line_ids[::-1])
+    with pytest.raises(TypeError):
+        replace(data, time_labels=list(data.time_labels))
+    with pytest.raises(ValueError, match="ellipsoidal"):
+        replace(data, readings=read_colorado_land(original(LAND)).readings)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        HEADER,
+        AIR.replace("g (mGal)", "g (Gal)"),
+        AIR.replace("MS05,", "MS03,", 1),
+        AIR.replace("005,", "5.,", 1),
+        AIR.replace("005,", "", 1),
+        AIR.replace("20160901", "20160931"),
+        AIR.replace("010203001", "010263001"),
+        AIR.replace("010203001", "010203.001"),
+        AIR.replace("010203001", "01020301"),
+        AIR.replace("010203001", "0102030019"),
+        AIR.replace("010203001", "010203000"),
+        AIR.replace("010203001", "01020300X"),
+        AIR.replace("6000.125", "inf"),
+        AIR.replace("978050.0125", ""),
+        AIR.replace("37.75", "100.0"),
+    ],
+)
+def test_malformed_ms05(original, text):
+    with pytest.raises(ValueError):
+        read_gravd_ms05(original(text, "colorado.ms05"))
+
+
+def test_wrong_edition_and_newlines(original):
+    path = original(AIR, "colorado.ms05")
+    with pytest.raises(ValueError, match="colorado.land"):
+        read_colorado_land(path)
+    altered = AIR.replace("\n", "\r\n").encode()
+    path.write_bytes(altered)
+    with pytest.raises(ValueError, match="colorado.ms05"):
+        read_gravd_ms05(path)
+    assert path.read_bytes() == altered
+
+
+def test_nominal_sample_rate_preserves_gaps(original):
+    text = AIR.replace("010203001", "010209001")
+    data = read_gravd_ms05(original(text, "colorado.ms05"))
+    assert len(data.readings.gravity.ids) == 3
+    assert data.time_labels[1] == "20160901010209001"
+
+
+def test_crossed_edition_or_vertical_reference(original):
+    flight = read_gravd_ms05(original(AIR, "colorado.ms05"))
+    land = read_colorado_land(original(LAND))
+    r = flight.readings
+
+    with pytest.raises(ValueError, match="MS05 edition"):
+        replace(flight, readings=replace(r, source=land.readings.source))
+    with pytest.raises(ValueError, match="land edition"):
+        replace(land, readings=replace(land.readings, source=r.source))
+    other = replace(r.height.reference, datum="other frame")
+    with pytest.raises(ValueError, match="IGS08"):
+        replace(flight, readings=replace(r, height=replace(r.height, reference=other)))
