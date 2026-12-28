@@ -26,7 +26,6 @@ dependencies = [
   "thegeodesy>=0.0.9",
   "numpy",
   "scipy",
-  "pyproj",
   "pyerfa>=2",
   "astropy",
 ]

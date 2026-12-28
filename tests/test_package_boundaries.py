@@ -13,10 +13,11 @@ PACKAGES = {"models", "reductions", "bvp", "estimation", "io"}
 
 def test_supported_package_roots():
     root = Path(pygeoid.__file__).parent
-    remaining = {"conventions", "earth", "geometry"}
+    remaining = {"conventions", "earth"}
     packages = {p.parent.name for p in root.glob("*/__init__.py")}
     assert PACKAGES <= packages <= PACKAGES | remaining
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
+    assert find_spec("pygeoid.geometry") is None
     assert find_spec("pygeoid.fields") is None
     assert find_spec("pygeoid.earth.tides.permanent") is None
     for module in ("_sites", "core", "operators", "potential", "integrals"):
@@ -51,6 +52,7 @@ def test_scientific_package_direction():
                     "pandas",
                     "joblib",
                     "pyshtools",
+                    "pyproj",
                     "gmeterpy",
                 }, (relative, name)
                 if project == "pygeoid":
@@ -68,12 +70,20 @@ import pygeoid.models
 import thegeodesy.fields
 assert find_spec("pygeoid.fields") is None
 assert not hasattr(pygeoid, "fields")
+assert find_spec("pygeoid.geometry") is None
+assert not hasattr(pygeoid, "geometry")
 assert pygeoid.models.GravityModel.__module__.startswith("pygeoid.models.")
 assert thegeodesy.fields.FieldSites
 assert pygeoid.u is thegeodesy.u
-assert not {"FieldSites","FieldEvaluation","evaluate_monopole"}.intersection(vars(pygeoid.models))
-assert not {'gmeterpy','pandas','joblib','pyshtools','astropy'}.intersection(sys.modules)
-assert not {'pygeoid.io','pygeoid.estimation','pygeoid.bvp','pygeoid.reductions'}.intersection(sys.modules)
+assert not {"FieldSites","FieldEvaluation","evaluate_monopole"}.intersection(
+    vars(pygeoid.models)
+)
+assert {'gmeterpy', 'pandas', 'joblib', 'pyshtools', 'astropy'}.isdisjoint(
+    sys.modules
+)
+assert {
+    'pygeoid.io', 'pygeoid.estimation', 'pygeoid.bvp', 'pygeoid.reductions'
+}.isdisjoint(sys.modules)
 """
     subprocess.run([sys.executable, "-c", code], check=True, cwd=tmp_path)
 
@@ -82,7 +92,11 @@ def test_bvp_import_in_fresh_interpreter(tmp_path):
     code = """
 import sys
 import pygeoid.bvp
-assert not {'gmeterpy','pandas','joblib','pyshtools','astropy'}.intersection(sys.modules)
-assert not {'pygeoid.io','pygeoid.estimation','pygeoid.reductions'}.intersection(sys.modules)
+assert {'gmeterpy', 'pandas', 'joblib', 'pyshtools', 'astropy'}.isdisjoint(
+    sys.modules
+)
+assert {'pygeoid.io', 'pygeoid.estimation', 'pygeoid.reductions'}.isdisjoint(
+    sys.modules
+)
 """
     subprocess.run([sys.executable, "-c", code], check=True, cwd=tmp_path)

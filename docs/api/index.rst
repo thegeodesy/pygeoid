@@ -8,7 +8,6 @@ API Reference
    :maxdepth: 2
    :hidden:
 
-   geometry/index
    conventions/index
    estimation/index
    models/index
