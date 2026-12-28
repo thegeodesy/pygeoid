@@ -42,7 +42,11 @@ class RegionalChecks(unittest.TestCase):
             "edd2e355c996a7b1d28008d8bb3ad2746f2891bb8a4821cee1f06522f5474341",
         )
         self.assertEqual(
-            {r["url_sha256"] for r in resources.values() if "url_sha256" in r},
+            {
+                r["endpoint_sha256"]
+                for r in resources.values()
+                if r["capability"] == "discovery"
+            },
             {sha256(url.encode()).hexdigest() for url in urls},
         )
         self.assertEqual(
@@ -214,7 +218,7 @@ class RegionalChecks(unittest.TestCase):
             return result
 
         d = datasets()[0]
-        data = b"1 2 3 979220.342".ljust(1023) + b"\nsecond row\n"
+        data = b"1 2 3 979220.342".ljust(1023) + b" 746 9999\n1 2 3 4 746 9999\n"
         f = replace(d.file, size=len(data), sha256=sha256(data).hexdigest())
         with (
             patch.object(_catalogue, "_DATASETS", (replace(d, file=f),)),
@@ -239,3 +243,18 @@ class RegionalChecks(unittest.TestCase):
             for call in retrieve.call_args_list:
                 self.assertEqual(call.kwargs["known_hash"], "sha256:" + f.sha256)
                 self.assertFalse(Path(call.kwargs["path"]).exists())
+
+
+def test_changed_download_endpoint_changes_identity():
+    from thegeodesy.data.monitoring import contract
+    from pygeoid.io import datasets
+
+    selected = datasets()
+    first = selected[0]
+    old = providers.inventory()[first.file.id]
+    changed = replace(
+        first, file=replace(first.file, url="https://example.org/replacement")
+    )
+    with patch("pygeoid.io.datasets", return_value=(changed, *selected[1:])):
+        new = providers.inventory()[first.file.id]
+    assert contract(old) != contract(new)

@@ -2,13 +2,13 @@
 
 import json
 import ssl
-from hashlib import sha256
 from pathlib import PurePosixPath
 from urllib.error import URLError
 from urllib.parse import urlsplit
 
 import check_data
 from thegeodesy.data import probes
+from thegeodesy.data.monitoring import Resource
 
 PROJECT = "pygeoid"
 
@@ -92,27 +92,47 @@ def inventory():
     if sum(d.file.size for d in entries) > 180_000_000:
         raise ValueError("Review the regional transfer budget")
     resources = {
-        key: dict(provider=provider, edition="pending", access="manual", reason=reason)
+        key: Resource(
+            project=PROJECT,
+            adapter="regional-2",
+            provider=provider,
+            edition="pending",
+            access="manual",
+            capability="manual",
+            budget_bytes=0,
+            reason=reason,
+            gates=((4, 5),),
+        )
         for key, (provider, reason) in _PENDING.items()
     }
     for key, (url, _) in _pages():
-        resources[key] = dict(
+        resources[key] = Resource(
+            project=PROJECT,
+            adapter="regional-2",
+            capability="discovery",
+            url=url,
+            reason="Catalogue route only",
             provider=urlsplit(url).hostname,
             edition="discovery",
             access="public",
-            url_sha256=sha256(url.encode()).hexdigest(),
             metadata=_METADATA.get(key),
             budget_bytes=_PAGE_LIMIT * (2 if key in _METADATA else 1),
         )
     for d in entries:
         f = d.file
-        resources[f.id] = dict(
+        resources[f.id] = Resource(
+            project=PROJECT,
+            adapter="regional-2",
+            url=f.url,
+            capability="regional",
+            controls=dict(_CONTROLS[f.id], records=_RECORDS[f.id][1]),
+            full=5,
             provider=d.provider,
             edition=f.edition,
             access="public",
             resource=PurePosixPath(f.filename).name,
             sha256=f.sha256,
-            size=f.size,
+            size_bytes=f.size,
             budget_bytes=f.size + 1,
         )
     return resources
@@ -224,16 +244,24 @@ def _discovery(key, url, marker):
     return {"levels": {"L1": "passed", "L2": "passed"}, "metrics": metrics}
 
 
+# Independent field transcriptions from the pinned provider editions.
+# Compare at printed precision and keep the height difference signed.
+_CONTROLS = {
+    "colorado.land": dict(gravity_mGal=979220.342, groups=137, unknown_years=32042),
+    "colorado.ms05": dict(gravity_mGal=978431.7755, groups=56),
+    "colorado.refb": dict(c20=-0.484169455272e-3, degree=2190),
+    "colorado.gpsbm": dict(groups=509, height_difference_m=-21.178),
+    "auvergne.gravity": dict(west_deg=-1.0011472, gravity_m_s2=9.80457849),
+}
+
+
 def _records(key, path):
-    header, expected = _RECORDS[key]
-    with path.open("rb") as stream:
-        if not _sample(key, stream.read(1024)):
-            raise RuntimeError("Unexpected provider fields")
-        stream.seek(0)
-        rows = sum(1 for line in stream if line.strip()) - header
-    if rows != expected:
-        raise RuntimeError("Unexpected number of provider records")
-    return rows
+    from pygeoid.io.regional import inspect_records
+
+    fields = inspect_records(key, path)
+    if fields["records"] != _RECORDS[key][1]:
+        raise ValueError("Unexpected number of provider records")
+    return fields
 
 
 def _sample(key, data):
@@ -271,14 +299,32 @@ def probe(key, mode):
     full = mode in {"monthly", "candidate"}
     metrics = {}
     if full:
-        rows = check_data.check(item, True, inspect=lambda path: _records(key, path))
-        metrics.update(records=rows, bytes=item.file.size)
+
+        def inspect(path):
+            try:
+                return _records(key, path)
+            except (ValueError, RuntimeError, OSError):
+                return None
+
+        fields = check_data.check(item, True, inspect=inspect)
+        metrics.update(bytes=item.file.size, sha256=item.file.sha256)
+        levels = dict(L1="passed", L2="passed", L3="passed")
+        if fields is None:
+            return dict(
+                levels=dict(levels, L4="failed"), metrics=metrics, status="format"
+            )
+        metrics.update(fields, control="published_fields")
+        levels.update(
+            L4="passed",
+            L5="passed"
+            if all(fields.get(k) == v for k, v in _CONTROLS[key].items())
+            else "failed",
+        )
+        return dict(levels=levels, metrics=metrics)
     else:
         sample = check_data.check(item, False)
         if mode == "weekly" and not _sample(key, sample):
             raise RuntimeError("Unexpected provider fields")
         metrics["sample_bytes"] = min(item.file.size, 1024)
     levels = {"L1": "passed", "L2": "passed"}
-    if full:
-        levels["L3"] = "passed"
     return {"levels": levels, "metrics": metrics}
