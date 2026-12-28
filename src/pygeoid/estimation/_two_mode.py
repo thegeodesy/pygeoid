@@ -165,13 +165,15 @@ def fit_two_mode_gravity(data, *, body, radius, background):
     data : GravityObservations
         Absolute values, end-minus-start differences or fixed means. Supply
         inward radial gravity on one body, reduced to a common static field.
-        Rotate local vertical components separately where necessary.
+        Declare ``observable='inward-radial-gravity'`` even for residuals.
+        Reduce measurements to this component before constructing the
+        rows. A gravity magnitude alone cannot determine the component.
     body : str
         Expected body of the survey coordinates.
     radius : pint.Quantity
         Exact positive scalar reference radius R, with length units.
     background : pint.Quantity, thegeodesy.metrology.Quantity or ObservationVector
-        Downward acceleration to subtract at the samples. Supply a scalar
+        Inward radial acceleration at the samples. Supply a scalar
         shared by all sites, or an unmasked vector in site order. Include
         the same tide and rotation conventions as the observations. A
         plain scalar with units is exact. Use an explicit zero for residuals.
@@ -184,14 +186,18 @@ def fit_two_mode_gravity(data, *, body, radius, background):
     Raises
     ------
     ValueError
-        For incompatible inputs, incomplete gravity uncertainties, singular
-        residual input covariance, or insufficient rank. Differences at a
-        common radius cannot determine the monopole.
+        For missing or non-radial declarations, incompatible inputs,
+        incomplete gravity uncertainties, singular residual input
+        covariance or insufficient rank. Differences at a common radius
+        cannot determine the monopole.
 
     Notes
     -----
-    For geocentric radius r, put q = R/r and p = (3(z/r)² - 1)/2.
-    The two sample columns are q² and q⁴p. Apply the observation operator
+    For position x at geocentric radius r and acceleration vector g,
+    the inward component is −(x/r) · g. A transverse acceleration
+    contributes to the magnitude but has zero radial projection.
+    With q = R/r and p = (3(z/r)² - 1)/2, the two sample columns
+    are q² and q⁴p. Apply the observation operator
     to both columns and the background. Fit by Cholesky whitening and
     singular value decomposition using the full covariance of observed
     minus background gravity at the supplied coordinates.
@@ -218,7 +224,8 @@ def fit_two_mode_gravity(data, *, body, radius, background):
     >>> sites = FieldSites({"E":site("E",[6371,0,0]), "N":site("N",[0,0,6371])})
     >>> values = ObservationVector(sites.ids, Quantity([-4,20]*u.uGal, uncertainty=1))
     >>> rows = {k:GravityRow("absolute",(k,),(1,),(k,)) for k in sites.ids}
-    >>> data = GravityObservations(sites, values, rows, "zero tide", "residual")
+    >>> data = GravityObservations(sites, values, rows, "zero tide", "residual",
+    ...                            observable="inward-radial-gravity")
     >>> fit = fit_two_mode_gravity(data, body="Earth", radius=6371*u.km,
     ...                            background=0*u.uGal)
     >>> fit.coefficients.nominal.m_as(u.uGal).round(6).tolist()
@@ -226,6 +233,10 @@ def fit_two_mode_gravity(data, *, body, radius, background):
     """
     if not isinstance(data, GravityObservations) or data.sites.body != body:
         raise ValueError("Expected observations on the specified body")
+    if data.observable != "inward-radial-gravity":
+        raise ValueError(
+            "Supply inward radial gravity with observable='inward-radial-gravity'"
+        )
     length = magnitude_in(radius, u.m)
     if (
         np.ndim(length)

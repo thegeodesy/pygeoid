@@ -23,7 +23,7 @@ classifiers = [
 ]
 
 dependencies = [
-  "thegeodesy>=0.0.7",
+  "thegeodesy>=0.0.8",
   "numpy",
   "scipy",
   "pyproj",
@@ -32,8 +32,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-fetch = ["thegeodesy[fetch]>=0.0.7"]
-test = ["pytest", "pytest-cov", "thegeodesy[fetch]>=0.0.7"]
+fetch = ["thegeodesy[fetch]>=0.0.8"]
+test = ["pytest", "pytest-cov", "thegeodesy[fetch]>=0.0.8"]
 dev = ["build", "check-wheel-contents", "packaging", "pre-commit", "pytest", "pytest-cov", "ruff", "twine", "uv"]
 docs = [
   "sphinx>=8",

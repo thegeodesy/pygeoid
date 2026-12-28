@@ -39,7 +39,12 @@ def observations(gravity=None, sites=None):
         sites = FieldSites({"A": point(0), "B": point(30), "C": point(60)})
     rows = {k: GravityRow("absolute", (k,), (1,), (k,)) for k in sites.ids}
     return GravityObservations(
-        sites, ObservationVector(sites.ids, gravity), rows, "zero tide", "residual"
+        sites,
+        ObservationVector(sites.ids, gravity),
+        rows,
+        "zero tide",
+        "residual",
+        observable="inward-radial-gravity",
     )
 
 
@@ -227,7 +232,9 @@ def test_correlated_ties_cannot_resolve_an_ulp_in_radius():
         0 * u.uGal, uncertainty=1
     )
     values = ObservationVector(tuple(rows), q)
-    data = GravityObservations(sites, values, rows, "zero-tide", "residual")
+    data = GravityObservations(
+        sites, values, rows, "zero-tide", "residual", observable="inward-radial-gravity"
+    )
     with pytest.raises(ValueError, match="rank"):
         fit(data)
 
@@ -239,3 +246,24 @@ def test_correlated_ties_cannot_resolve_an_ulp_in_radius():
     assert_allclose(
         fit(data).coefficients.nominal.m_as(u.uGal), [4, 16], rtol=0, atol=2e-12
     )
+
+
+def test_rotating_gravity_magnitude_cannot_drive_a_radial_fit():
+    sites = FieldSites({"equator": point(0), "inclined": point(45)})
+    # At 45° the outward and equatorward centrifugal components are
+    # both ω²R/2. Only the outward component changes the radial background.
+    spin = (7.292115e-5) ** 2 * R
+    inward = 3.986004418e14 / R**2 - spin * np.array([1, 0.5])
+    magnitude = np.hypot(inward, [0, spin / 2])
+    assert (magnitude[1] - inward[1]) * 1e8 > 1400  # µGal
+
+    background = ObservationVector(sites.ids, Quantity.exact(inward * 1e8 * u.uGal))
+    data = observations(Quantity(magnitude * 1e8 * u.uGal, uncertainty=1), sites)
+    with pytest.raises(ValueError, match="radial"):
+        fit(replace(data, observable="gravity-magnitude"), background)
+    with pytest.raises(ValueError, match="radial"):
+        fit(replace(data, observable=None), background)
+
+    radial = observations(Quantity(inward * 1e8 * u.uGal, uncertainty=1), sites)
+    result = fit(radial, background)
+    assert_allclose(result.coefficients.nominal.m_as(u.uGal), 0, rtol=0, atol=0)
