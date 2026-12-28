@@ -112,26 +112,37 @@ def test_height_anomaly_preserves_singleton_axes(lat):
 
 
 def test_normal_field_uses_physical_point_across_coordinate_surfaces():
+    from thegeodesy.geometry import Ellipsoid, Position
     from thegeodesy.gravity import WGS84
-    from pygeoid.geometry import Position
-    from pygeoid.geometry.surfaces import Ellipsoid
-    import astropy.units as astro
+    from thegeodesy.referencing import Epoch
 
     field = replace(model(), gm=GRS80.gm, radius=GRS80.a)
 
     def reduce(surface):
-        point = Position.from_spherical(
-            [38, 56], 17, 6375000 * astro.m, ell=Ellipsoid(surface)
-        ).spherical
+        points = [
+            Position.from_spherical(
+                lat * u.deg,
+                17 * u.deg,
+                6375000 * u.m,
+                ellipsoid=surface,
+                frame="F",
+                epoch=Epoch(2451545, scale="tt"),
+            ).spherical
+            for lat in (38, 56)
+        ]
         return harmonic_reduction(
             field,
-            point.lat.to_value(astro.rad) * u.rad,
-            point.lon.to_value(astro.rad) * u.rad,
-            point.radius.to_value(astro.m) * u.m,
+            *(
+                np.array([pt[i].nominal.m_as(unit) for pt in points]) * unit
+                for i, unit in enumerate((u.rad, u.rad, u.m))
+            ),
             reference=WGS84,
         )
 
-    first, second = reduce("WGS84"), reduce("clrk66")
+    clarke = Ellipsoid(
+        "Clarke 1866", "Earth", 6378206.4 * u.m, 1 - 6356583.8 / 6378206.4
+    )
+    first, second = reduce(WGS84.surface), reduce(clarke)
     for name in ("gravity_disturbance", "height_anomaly", "north_deflection"):
         np.testing.assert_array_equal(
             getattr(first, name).magnitude, getattr(second, name).magnitude
