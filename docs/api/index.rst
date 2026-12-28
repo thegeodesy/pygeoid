@@ -15,6 +15,3 @@ API Reference
    earth/index
    io/index
    numerics/index
-   observations/index
-   reference/index
-   uncertainty/index

@@ -3,7 +3,7 @@
 import ast
 import subprocess
 import sys
-from importlib.util import resolve_name
+from importlib.util import find_spec, resolve_name
 from pathlib import Path
 
 import pygeoid
@@ -15,6 +15,16 @@ LEGACY = {
     "fields/potential/base.py",
     "fields/potential/prisms.py",
 }
+
+
+def test_supported_package_roots():
+    root = Path(pygeoid.__file__).parent
+    remaining = {"conventions", "earth", "geometry", "numerics"}
+    packages = {p.parent.name for p in root.glob("*/__init__.py")}
+    assert {"fields", "io", "estimation"} <= packages <= PACKAGES | remaining
+    assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
+    for name in ("observations", "reference", "uncertainty"):
+        assert find_spec(f"pygeoid.{name}") is None
 
 
 def imports(path, relative):
@@ -35,6 +45,7 @@ def test_scientific_package_direction():
             for name in imports(path, relative):
                 project, _, member = name.partition(".")
                 package = member.split(".")[0]
+                assert project != "gmeterpy", (relative, name)
                 if project == "pygeoid" and package in PACKAGES:
                     assert package in {owner, "fields"}, (relative, name)
                 if relative.as_posix() in LEGACY:
