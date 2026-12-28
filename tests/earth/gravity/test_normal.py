@@ -1,10 +1,10 @@
 """Exercise the shared normal field at PyGeoid coordinate boundaries."""
 
-import astropy.units as u
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 from thegeodesy import u as units
+from thegeodesy.geometry import auxiliary_latitudes, meridian_arc
 from thegeodesy.gravity import (
     GRS80,
     clairaut_gravity,
@@ -15,10 +15,7 @@ from thegeodesy.gravity import (
     zonal_potential,
 )
 
-from pygeoid.geometry.coordinates import transform
-from pygeoid.geometry.surfaces import Ellipsoid
-
-SURFACE = Ellipsoid(a=GRS80.a.m_as(units.m) * u.m, f=GRS80.surface.flattening * u.one)
+SURFACE = GRS80.surface
 G = units.m / units.s**2
 POT = units.m**2 / units.s**2
 
@@ -28,39 +25,48 @@ def test_against_grs80():
     # Journal of Geodesy 74, 128-133. doi:10.1007/s001900050278.
     ell = SURFACE
     # geometric constants
-    np.testing.assert_equal(ell.a.value, 6378137.0)
-    np.testing.assert_almost_equal(ell.b.value, 6356752.3141, decimal=4)
+    np.testing.assert_equal(ell.semi_major_axis.m_as(units.m), 6378137.0)
     np.testing.assert_almost_equal(
-        ell.linear_eccentricity.value, 521854.0097, decimal=4
+        ell.semi_minor_axis.m_as(units.m), 6356752.3141, decimal=4
     )
     np.testing.assert_almost_equal(
-        ell.polar_curvature_radius.value, 6399593.6259, decimal=4
+        ell.linear_eccentricity.m_as(units.m), 521854.0097, decimal=4
     )
     np.testing.assert_almost_equal(
-        ell.eccentricity_squared.value, 0.00669438002290, decimal=14
+        ell.curvature_radii(90 * units.deg).meridian.m_as(units.m),
+        6399593.6259,
+        decimal=4,
     )
     np.testing.assert_almost_equal(
-        ell.second_eccentricity_squared.value, 0.00673949677548, decimal=14
-    )
-    np.testing.assert_almost_equal(ell.flattening.value, 0.00335281068118, decimal=14)
-    np.testing.assert_almost_equal(
-        ell.reciprocal_flattening.value, 298.257222101, decimal=9
+        ell.eccentricity_squared, 0.00669438002290, decimal=14
     )
     np.testing.assert_almost_equal(
-        ell.quadrant_distance.value, 10001965.7293, decimal=4
+        ell.second_eccentricity_squared, 0.00673949677548, decimal=14
+    )
+    np.testing.assert_almost_equal(ell.flattening, 0.00335281068118, decimal=14)
+    np.testing.assert_almost_equal(1 / ell.flattening, 298.257222101, decimal=9)
+    np.testing.assert_almost_equal(
+        meridian_arc(0 * units.deg, 90 * units.deg, ellipsoid=ell).m_as(units.m),
+        10001965.7293,
+        decimal=4,
     )
     np.testing.assert_almost_equal(
-        ell.surface_area.value * 1e-014, 5.10065622, decimal=8
+        ell.surface_area.m_as(units.m**2) * 1e-014, 5.10065622, decimal=8
     )
-    np.testing.assert_almost_equal(ell.volume.value * 1e-021, 1.08320732, decimal=8)
+    np.testing.assert_almost_equal(
+        ell.volume.m_as(units.m**3) * 1e-021, 1.08320732, decimal=8
+    )
 
     # mean radius
-    kind = "arithmetic"
-    np.testing.assert_almost_equal(ell.mean_radius(kind).value, 6371008.7714, decimal=4)
-    kind = "same_area"
-    np.testing.assert_almost_equal(ell.mean_radius(kind).value, 6371007.1810, decimal=4)
-    kind = "same_volume"
-    np.testing.assert_almost_equal(ell.mean_radius(kind).value, 6371000.7900, decimal=4)
+    np.testing.assert_almost_equal(
+        ell.mean_radius.m_as(units.m), 6371008.7714, decimal=4
+    )
+    np.testing.assert_almost_equal(
+        ell.authalic_radius.m_as(units.m), 6371007.1810, decimal=4
+    )
+    np.testing.assert_almost_equal(
+        ell.volumetric_radius.m_as(units.m), 6371000.7900, decimal=4
+    )
 
     np.testing.assert_almost_equal(
         GRS80.surface_potential.m_as(POT), 62636860.850, decimal=3
@@ -86,21 +92,15 @@ def test_against_grs80():
 
 
 def test_surface_gravity_and_potential():
-    lat = np.linspace(-90, 90, 1801) * u.deg
-    phi = lat.to_value(u.rad) * units.rad
-    beta, _, axis = transform.geodetic_to_ellipsoidal(
-        lat=lat, lon=0 * u.deg, height=0 * u.m, ell=SURFACE
+    phi = np.linspace(-90, 90, 1801) * units.deg
+    angles = auxiliary_latitudes(phi, ellipsoid=SURFACE)
+    result = normal_field(angles.reduced, SURFACE.semi_minor_axis)
+    # Parametric meridian coordinates (a cos beta, b sin beta).
+    beta = angles.reduced.m_as(units.rad)
+    radius = np.hypot(
+        GRS80.a.m_as(units.m) * np.cos(beta), GRS80.b.m_as(units.m) * np.sin(beta)
     )
-    geocentric, _, radius = transform.geodetic_to_spherical(
-        lat=lat, lon=0 * u.deg, height=0 * u.m, ell=SURFACE
-    )
-
-    result = normal_field(
-        beta.to_value(u.rad) * units.rad, axis.to_value(u.m) * units.m
-    )
-    expansion = zonal_potential(
-        geocentric.to_value(u.rad) * units.rad, radius.to_value(u.m) * units.m
-    )
+    expansion = zonal_potential(angles.geocentric, radius * units.m)
     exact = surface_gravity(phi)
     approx = clairaut_gravity(phi, model=GRS80)
 
@@ -126,26 +126,35 @@ def test_surface_gravity_and_potential():
     )
 
 
+def _exterior_field(rho, z):
+    # Independent construction on the exterior grids. The semi-major axis
+    # of a confocal ellipse is half the sum of distances to the foci.
+    e = SURFACE.linear_eccentricity.m_as(units.m)
+    major = (np.hypot(rho - e, z) + np.hypot(rho + e, z)) / 2
+    axis = np.sqrt((major - e) * (major + e))
+    beta = np.arctan2(z / axis, rho / major)
+    return normal_field(beta * units.rad, axis * units.m)
+
+
 def test_potential():
     # Retain the signed Cartesian grid and bound peak memory by processing
     # four planes at a time. Every point lies outside the reference surface.
-    r = np.geomspace(SURFACE.b.value, 1e8, num=100)
+    r = np.geomspace(SURFACE.semi_minor_axis.m_as(units.m), 1e8, num=100)
     r = np.append(-r[::-1], r)
     for block in np.split(r, 50):
-        x, y, z = np.meshgrid(block, r, r, indexing="ij") * u.m
-        lat, _, radius = transform.cartesian_to_spherical(x, y, z)
-        beta, _, axis = transform.cartesian_to_ellipsoidal(x, y, z, ell=SURFACE)
-        result = normal_field(
-            beta.to_value(u.rad) * units.rad, axis.to_value(u.m) * units.m
-        )
+        x, y, z = np.meshgrid(block, r, r, indexing="ij")
+        rho = np.hypot(x, y)
+        lat = np.arctan2(z, rho)
+        radius = np.hypot(rho, z)
+        result = _exterior_field(rho, z)
 
         for centrifugal, expected in [
             (True, result.gravity_potential),
             (False, result.gravitational_potential),
         ]:
             expanded = zonal_potential(
-                lat.to_value(u.rad) * units.rad,
-                radius.to_value(u.m) * units.m,
+                lat * units.rad,
+                radius * units.m,
                 centrifugal=centrifugal,
             )
             assert_allclose(expanded.m_as(POT), expected.m_as(POT), rtol=0, atol=5e-5)
@@ -153,12 +162,11 @@ def test_potential():
 
 def test_height_dependence_uses_geodetic_latitude():
     lat, h = np.meshgrid(np.arange(-90, 90, 0.5), np.arange(1, 1e4, 100))
-    beta, _, axis = transform.geodetic_to_ellipsoidal(
-        lat=lat * u.deg, lon=0 * u.deg, height=h * u.m, ell=SURFACE
-    )
-    closed = normal_field(
-        beta.to_value(u.rad) * units.rad, axis.to_value(u.m) * units.m
-    )
+    phi = np.deg2rad(lat)
+    n = SURFACE.curvature_radii(lat * units.deg).prime_vertical.m_as(units.m)
+    rho = (n + h) * np.cos(phi)
+    z = (n * (1 - SURFACE.eccentricity_squared) + h) * np.sin(phi)
+    closed = _exterior_field(rho, z)
     approx = normal_gravity(
         lat * units.deg, ellipsoidal_height=h * units.m, law="equator"
     )

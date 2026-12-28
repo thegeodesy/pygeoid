@@ -1,17 +1,15 @@
 """Numerical controls for separating the normal and observed fields."""
 
-import astropy.units as u
 import numpy as np
 from numpy.testing import assert_allclose
 from thegeodesy import u as units
+from thegeodesy.geometry import Position
 from thegeodesy.gravity import GRS80, normal_field, normal_gravity
-
 from thegeodesy.numerics import Harmonics
+from thegeodesy.referencing import Epoch
 
 from pygeoid.models import GravityModel
 from pygeoid.reductions import harmonic_reduction
-from pygeoid.geometry.coordinates.transform import geodetic_to_ellipsoidal
-from pygeoid.geometry.surfaces import Ellipsoid
 
 
 def test_grs80_level_surface_and_zonals():
@@ -45,23 +43,27 @@ def test_confocal_field_against_independent_normal_zonals():
     # at longitude zero with 65 decimal digits through degree 40.
     # Differentiate in Cartesian x,z and take the gradient norm.
     ell = GRS80
-    phi = [38, -57, 45] * u.deg
-    h = [6, 2, -0.25] * u.km
-    beta, _, axis = geodetic_to_ellipsoidal(
-        lat=phi,
-        lon=0 * u.deg,
-        height=h.to(u.m),
-        ell=Ellipsoid(a=ell.a.m_as(units.m) * u.m, f=ell.surface.flattening * u.one),
-    )
-
-    point = normal_field(
-        beta.to_value(u.rad) * units.rad, axis.to_value(u.m) * units.m, field=ell
-    )
+    phi = [38, -57, 45] * units.deg
+    h = [6, 2, -0.25] * units.km
+    coordinates = [
+        Position.from_geodetic(
+            lat,
+            0 * units.deg,
+            height,
+            ellipsoid=ell.surface,
+            frame="F",
+            epoch=Epoch(2451545, scale="tt"),
+        ).confocal
+        for lat, height in zip(phi, h, strict=True)
+    ]
+    beta = np.array([p.latitude.nominal.m_as(units.rad) for p in coordinates])
+    axis = np.array([p.axis.nominal.m_as(units.m) for p in coordinates])
+    point = normal_field(beta * units.rad, axis * units.m, field=ell)
     g = point.gravity.m_as(units.m / units.s**2)
     potential = point.gravity_potential.m_as(units.m**2 / units.s**2)
     series = normal_gravity(
-        phi.to_value(u.deg) * units.deg,
-        ellipsoidal_height=h.to_value(u.m) * units.m,
+        phi,
+        ellipsoidal_height=h,
         law="equator",
     )
 
