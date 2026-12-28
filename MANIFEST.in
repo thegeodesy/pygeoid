@@ -6,4 +6,5 @@ recursive-include logo *
 recursive-include docs *
 prune docs/_build
 
+include examples/colorado_table1.py
 recursive-include tests *
