@@ -10,7 +10,7 @@ import numpy as np
 from thegeodesy import u
 from thegeodesy.numerics import Harmonics, harmonic_size
 
-from pygeoid.fields import GravityModel, ModelSource
+from pygeoid.models import GravityModel, ModelSource
 
 _REQUIRED = {
     "modelname",
@@ -204,7 +204,7 @@ def read_icgem(path, *, member=None, frame=None, zero_degrees=()):
 
     Returns
     -------
-    pygeoid.fields.GravityModel
+    pygeoid.models.GravityModel
         Fully normalised coefficients, declared formal or calibrated
         errors, GM in m³/s², radius in metres and source-file digest.
         An unknown tide system remains None. Any requested zero fill

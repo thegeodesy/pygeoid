@@ -11,7 +11,7 @@ from thegeodesy.data import ObservationVector
 from thegeodesy.metrology import Quantity
 from thegeodesy.referencing.heights import Height, VerticalReference
 
-from pygeoid.fields import GravitySurvey
+from pygeoid.models import GravitySurvey
 
 from ._catalogue import datasets
 

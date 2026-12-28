@@ -41,7 +41,7 @@ class GravityRow(ObservationRow):
 
     Examples
     --------
-    >>> from pygeoid.fields import GravityRow
+    >>> from pygeoid.models import GravityRow
     >>> GravityRow("difference", ("A","B"), (-1,1), ("first","last")).weights
     (-1.0, 1.0)
     """

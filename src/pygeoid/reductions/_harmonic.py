@@ -14,7 +14,7 @@ from thegeodesy.gravity import (
 from thegeodesy.metrology import magnitude_in
 from thegeodesy.numerics import Harmonics, harmonic_index
 
-from pygeoid.fields import GravityModel, ModelEvaluation, evaluate_model
+from pygeoid.models import GravityModel, ModelEvaluation, evaluate_model
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -102,7 +102,7 @@ def harmonic_reduction(
 
     Parameters
     ----------
-    model : pygeoid.fields.GravityModel
+    model : pygeoid.models.GravityModel
         Model with conventions consistent with the reference field.
     latitude, longitude, radius : pint.Quantity
         Broadcastable geocentric latitude and east longitude in angular
@@ -140,7 +140,7 @@ def harmonic_reduction(
     Examples
     --------
     >>> from pygeoid import u
-    >>> from pygeoid.fields import GravityModel
+    >>> from pygeoid.models import GravityModel
     >>> from pygeoid.reductions import harmonic_reduction
     >>> from thegeodesy.gravity import GRS80
     >>> from thegeodesy.numerics import Harmonics

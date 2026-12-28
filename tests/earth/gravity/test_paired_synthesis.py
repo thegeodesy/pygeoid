@@ -8,7 +8,7 @@ from thegeodesy import u
 from thegeodesy.gravity import GRS80
 from thegeodesy.numerics import Harmonics
 
-from pygeoid.fields import GravityModel, evaluate_model
+from pygeoid.models import GravityModel, evaluate_model
 from pygeoid.reductions import harmonic_reduction
 
 RADIUS = 6_371_000 * u.m

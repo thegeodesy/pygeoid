@@ -10,7 +10,7 @@ from thegeodesy.fields import FieldSites
 from thegeodesy.gravity import RadialGravity
 from thegeodesy.metrology import Quantity, magnitude_in, propagate
 
-from pygeoid.fields import GravityObservations
+from pygeoid.models import GravityObservations
 
 
 def _basis(sites, radius_m):
@@ -204,7 +204,7 @@ def fit_two_mode_gravity(data, *, body, radius, background):
     Examples
     --------
     >>> from thegeodesy.fields import FieldSites
-    >>> from pygeoid.fields import GravityObservations, GravityRow
+    >>> from pygeoid.models import GravityObservations, GravityRow
     >>> from pygeoid.estimation import fit_two_mode_gravity
     >>> from thegeodesy import u
     >>> from thegeodesy.geometry import Ellipsoid, Position, Site

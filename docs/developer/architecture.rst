@@ -77,15 +77,18 @@ different underlying fields, their derivatives, and derived functionals.
 Top-Level Structure
 -------------------
 
-The intended scientific packages are::
+The five scientific packages are::
 
     pygeoid/
-    ├── fields/
+    ├── models/
     ├── reductions/
     ├── bvp/
     ├── estimation/
     └── io/
 
+``pygeoid.models`` owns model provenance, survey observations and gravity
+comparisons. The other four packages may use ``models`` independently.
+``thegeodesy.fields`` associates samples and derivatives with sites.
 Harmonic coefficients, Legendre functions and synthesis belong to
 ``thegeodesy.numerics``. Some existing routines still use
 ``pygeoid.conventions``, ``pygeoid.geometry`` and ``pygeoid.earth``.

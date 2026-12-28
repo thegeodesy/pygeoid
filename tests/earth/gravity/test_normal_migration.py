@@ -8,7 +8,7 @@ from thegeodesy.gravity import GRS80, normal_field, normal_gravity
 
 from thegeodesy.numerics import Harmonics
 
-from pygeoid.fields import GravityModel
+from pygeoid.models import GravityModel
 from pygeoid.reductions import harmonic_reduction
 from pygeoid.geometry.coordinates.transform import geodetic_to_ellipsoidal
 from pygeoid.geometry.surfaces import Ellipsoid

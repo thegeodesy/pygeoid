@@ -8,7 +8,7 @@ from thegeodesy.gravity import centrifugal
 from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch
 
-from pygeoid.fields import GravityModel, evaluate_model
+from pygeoid.models import GravityModel, evaluate_model
 
 
 def test_centrifugal_components_and_model_rotation():

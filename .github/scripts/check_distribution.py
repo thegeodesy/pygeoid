@@ -74,7 +74,9 @@ def main():
                     "from pygeoid.bvp import paul_coefficients; "
                     "assert find_spec('pygeoid.earth.gravity.integrals') is None; "
                     "assert paul_coefficients(90 * u.deg, 2).shape == (3, 3); "
-                    "from pygeoid.fields import GravityModel, evaluate_model; "
+                    "from thegeodesy.fields import FieldSites; "
+                    "from pygeoid.models import GravityModel, evaluate_model; "
+                    "assert find_spec('pygeoid.fields') is None; "
                     "from pygeoid.reductions import harmonic_reduction",
                 ],
                 check=True,

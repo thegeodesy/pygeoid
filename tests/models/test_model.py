@@ -7,7 +7,7 @@ import pytest
 from thegeodesy.numerics import Harmonics
 
 from pygeoid import u
-from pygeoid.fields import GravityModel, ModelSource
+from pygeoid.models import GravityModel, ModelSource
 
 
 @pytest.fixture

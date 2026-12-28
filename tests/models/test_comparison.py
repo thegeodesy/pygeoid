@@ -12,7 +12,7 @@ from thegeodesy.metrology import Quantity
 from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch, Interval
 
-from pygeoid.fields import (
+from pygeoid.models import (
     GravityModel,
     GravityObservations,
     GravityRow,

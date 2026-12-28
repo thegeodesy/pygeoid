@@ -11,6 +11,6 @@ API Reference
    geometry/index
    conventions/index
    estimation/index
-   fields/index
+   models/index
    earth/index
    io/index

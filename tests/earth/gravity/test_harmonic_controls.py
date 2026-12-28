@@ -10,7 +10,7 @@ from thegeodesy.geometry import Ellipsoid
 from thegeodesy.gravity import LevelEllipsoid
 from thegeodesy.numerics import Harmonics
 
-from pygeoid.fields import GravityModel, convert_tide, evaluate_model
+from pygeoid.models import GravityModel, convert_tide, evaluate_model
 from pygeoid.reductions import harmonic_reduction
 
 R = 6_400_000.0
@@ -130,7 +130,7 @@ def test_egm96_at_survey_rows(egm96):
     from thegeodesy.metrology import Quantity
     from thegeodesy.referencing import Epoch
 
-    from pygeoid.fields import (
+    from pygeoid.models import (
         GravityObservations,
         GravityRow,
         compare_gravity,

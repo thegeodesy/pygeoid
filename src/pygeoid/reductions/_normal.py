@@ -9,7 +9,7 @@ from thegeodesy.data import ObservationVector
 from thegeodesy.gravity import GRS80, LevelEllipsoid, normal_gravity, vertical_gradient
 from thegeodesy.metrology import QuantityState
 
-from pygeoid.fields import GravitySurvey
+from pygeoid.models import GravitySurvey
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -81,7 +81,7 @@ class NormalGravityReduction:
     >>> from thegeodesy.data import ObservationVector
     >>> from thegeodesy.metrology import Quantity
     >>> from thegeodesy.referencing.heights import Height, VerticalReference
-    >>> from pygeoid.fields import GravitySurvey
+    >>> from pygeoid.models import GravitySurvey
     >>> from pygeoid.reductions import NormalGravityReduction
     >>> point = GravitySurvey(
     ...     ObservationVector(("P",), Quantity([978150]*u.mGal)),

@@ -16,7 +16,7 @@ from thegeodesy.referencing.stations import (
     StationSegment,
 )
 
-from pygeoid.fields import GravityModel, GravityRow, compare_gravity
+from pygeoid.models import GravityModel, GravityRow, compare_gravity
 from pygeoid.io import read_gravity
 
 

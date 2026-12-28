@@ -11,7 +11,7 @@ from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch, Interval
 
 from pygeoid import u
-from pygeoid.fields import GravityModel, evaluate_model
+from pygeoid.models import GravityModel, evaluate_model
 
 
 def test_evaluate_at_ordered_repeated_sites():
