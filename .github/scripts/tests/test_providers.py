@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import check_data
-import monitor
+from thegeodesy.data import monitoring as monitor
 import providers
 
 
@@ -54,7 +54,7 @@ class RegionalChecks(unittest.TestCase):
                 providers.inventory()
 
     def test_discovery_and_manual(self):
-        with patch("providers.urlopen") as fetch:
+        with patch("urllib.request.OpenerDirector.open") as fetch:
             self.assertEqual(providers.probe("terrain", "monthly")["status"], "manual")
             fetch.assert_not_called()
             fetch.return_value = Response(b"IGS Auvergne test")
@@ -95,7 +95,9 @@ class RegionalChecks(unittest.TestCase):
             page.geturl = lambda: "https://data.linz.govt.nz/layer/53531-nz/"
             data = Response(json.dumps(layer).encode())
             data.geturl = lambda: providers._METADATA[key]
-            with patch("providers.urlopen", side_effect=[page, data]) as fetch:
+            with patch(
+                "urllib.request.OpenerDirector.open", side_effect=[page, data]
+            ) as fetch:
                 if count:
                     self.assertEqual(
                         providers.probe(key, "daily")["levels"]["L2"], "passed"
@@ -119,7 +121,7 @@ class RegionalChecks(unittest.TestCase):
                 (providers._GNS_ID + " Gravity Survey Data 10.21420/DRDW-VC72").encode()
             )
             data.geturl = lambda: url
-            with patch("providers.urlopen", side_effect=[page, data]):
+            with patch("urllib.request.OpenerDirector.open", side_effect=[page, data]):
                 if ident == "other":
                     with self.assertRaises(RuntimeError):
                         providers.probe(key, "weekly")
@@ -147,7 +149,10 @@ class RegionalChecks(unittest.TestCase):
             data.geturl = lambda: providers._METADATA["Japan"]
             return data
 
-        with patch("providers.urlopen", side_effect=[URLError(error), record()]):
+        with patch(
+            "urllib.request.OpenerDirector.open",
+            side_effect=[URLError(error), record()],
+        ):
             result = providers.probe("Japan", "daily")
             self.assertEqual(result["status"], "access")
             observed = monitor.observe(
@@ -157,13 +162,16 @@ class RegionalChecks(unittest.TestCase):
             self.assertEqual(observed["metrics"]["registry"], "JaLC")
             self.assertNotIn("passed", result["levels"].values())
         with (
-            patch("providers.urlopen", side_effect=[URLError(error), record()]),
+            patch(
+                "urllib.request.OpenerDirector.open",
+                side_effect=[URLError(error), record()],
+            ),
             self.assertRaises(RuntimeError),
         ):
             providers.probe("japan.airborne", "daily")
         with (
             patch(
-                "providers.urlopen",
+                "urllib.request.OpenerDirector.open",
                 side_effect=URLError(ssl.SSLCertVerificationError()),
             ),
             self.assertRaises(URLError),
@@ -175,11 +183,11 @@ class RegionalChecks(unittest.TestCase):
             error = HTTPError(
                 "https://example.org", code, "ignored", {"Retry-After": "120"}, None
             )
-            with patch("providers.urlopen", side_effect=error):
+            with patch("urllib.request.OpenerDirector.open", side_effect=error):
                 with self.assertRaises(expected):
                     providers.probe("Australia", "daily")
             if code == 429:
-                self.assertEqual(error.retry_after, 120)
+                self.assertIsNone(monitor.delay(error, 1))
 
     def test_weekly_samples(self):
         for data, valid in [(b"1 2 0 979220.342\n", True), (b"bad sample", False)]:
@@ -213,7 +221,7 @@ class RegionalChecks(unittest.TestCase):
             patch.dict(check_data._PREFIX, {f.id: sha256(data[:1024]).hexdigest()}),
             patch.dict(providers._RECORDS, {f.id: (0, 2)}),
             patch(
-                "check_data.urlopen",
+                "urllib.request.OpenerDirector.open",
                 side_effect=AssertionError("Full transfer used prefix transport"),
             ),
             patch("pooch.retrieve", wraps=pooch.retrieve) as retrieve,

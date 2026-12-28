@@ -2,16 +2,13 @@
 
 import json
 import ssl
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from hashlib import sha256
-from math import ceil
 from pathlib import PurePosixPath
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 
 import check_data
+from thegeodesy.data import probes
 
 PROJECT = "pygeoid"
 
@@ -122,18 +119,8 @@ def inventory():
 
 
 def _request(url):
-    request = Request(
-        url,
-        headers={
-            "Accept-Encoding": "identity",
-            "User-Agent": "PyGeoid source monitor/1.0 (+https://github.com/thegeodesy/pygeoid)",
-        },
-    )
-    with urlopen(request, timeout=20) as response:
-        final = urlsplit(response.geturl())
-        if response.status != 200 or final.scheme != "https":
-            raise ValueError("Unexpected discovery response")
-        sample = response.read(_PAGE_LIMIT)
+    endpoint, sample = probes.discover(url, project="PyGeoid", max_bytes=_PAGE_LIMIT)
+    final = urlsplit(endpoint)
     body = sample.lower()
     if any(
         k in body
@@ -269,7 +256,7 @@ def _sample(key, data):
     raise ValueError("Missing sample control")
 
 
-def _probe(key, mode):
+def probe(key, mode):
     """Check one fixed catalogue entry, leaving user caches untouched."""
     from pygeoid.io import datasets
 
@@ -295,27 +282,3 @@ def _probe(key, mode):
     if full:
         levels["L3"] = "passed"
     return {"levels": levels, "metrics": metrics}
-
-
-def probe(key, mode):
-    """Preserve access and rate-limit semantics for the retry controller."""
-    try:
-        return _probe(key, mode)
-    except HTTPError as error:
-        error.close()
-        if error.code in {401, 403, 407, 451}:
-            raise PermissionError("Access review required") from None
-        if error.code in {404, 410}:
-            raise RuntimeError("Resource missing") from None
-        retry = (error.headers or {}).get("Retry-After")
-        if retry:
-            try:
-                wait = int(retry)
-            except ValueError:
-                try:
-                    when = parsedate_to_datetime(retry)
-                    wait = ceil((when - datetime.now(UTC)).total_seconds())
-                except (ValueError, TypeError, OverflowError):
-                    raise RuntimeError("Invalid Retry-After header") from None
-            error.retry_after = max(0, wait)
-        raise
