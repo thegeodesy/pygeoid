@@ -5,8 +5,26 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
+
+
+def copy_example(repository, work, artifact):
+    """Run the checkout example with wheels and verify its source archive copy."""
+    relative = Path("examples/colorado_table1.py")
+    example = (repository / relative).read_bytes()
+    if artifact.name.endswith(".tar.gz"):
+        with tarfile.open(artifact, "r:gz") as archive:
+            path = f"{artifact.name.removesuffix('.tar.gz')}/{relative.as_posix()}"
+            member = archive.getmember(path)
+            if not member.isfile() or member.size != len(example):
+                raise ValueError("Missing or invalid Colorado example in sdist")
+            with archive.extractfile(member) as stream:
+                if stream.read() != example:
+                    raise ValueError("Colorado example differs in sdist")
+    (work / relative.parent).mkdir()
+    (work / relative).write_bytes(example)
 
 
 def main():
@@ -46,6 +64,8 @@ def main():
             work / "tests",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
+        if args.project == "pygeoid":
+            copy_example(repository, work, artifacts[0])
         probe = (
             "from pathlib import Path; import sysconfig; "
             f"import {args.project} as package; "
