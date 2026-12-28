@@ -71,7 +71,7 @@ def common_precompute(lat, lon, r, r0, lmax):
         lat_rows = lat_rows[:, 0]
         radii = radii[:, 0]
 
-    x = np.sin(lat_rows)
+    x = lat_rows.to_value(u.rad)
     q = u.Quantity(r0 / radii).to_value(u.one)
 
     if np.any(q > 1.01):
@@ -81,115 +81,95 @@ def common_precompute(lat, lon, r, r0, lmax):
     return lat, lon_rows, np.arange(lmax + 1), x, q
 
 
-def in_coeff_potential(x, q, lmax, degrees):
-    p = lplm(lmax, x)
+def _polar_terms(lmax, sine, cosine):
+    """Evaluate P, dP/dphi and m*P/cos(phi) even on the rotation axis.
 
-    q = np.power(q, degrees)
+    In the fully normalised degree recurrence (NIST DLMF 14.10.3,
+    without the Condon-Shortley phase), carry the first factor of
+    cos(phi) separately for every positive order. Differentiate the
+    recurrence in latitude so no division by that factor is needed.
+    """
+    p = np.zeros((lmax + 1, lmax + 1))
+    dp = np.zeros_like(p)
+    scaled = np.zeros_like(p)
+    p[0, 0] = 1
+    orders = np.arange(lmax + 1)
+    for n in range(1, lmax + 1):
+        diagonal = np.sqrt(3 if n == 1 else (2 * n + 1) / (2 * n))
+        scaled[n, n] = diagonal * p[n - 1, n - 1]
+        p[n, n] = cosine * scaled[n, n]
+        dp[n, n] = -n * sine * scaled[n, n]
 
-    l_coeff = np.tile(q, (lmax + 1, 1)).T
-    in_coeff = l_coeff * p
+        if n == 1:
+            p[1, 0] = np.sqrt(3) * sine
+            dp[1, 0] = np.sqrt(3) * cosine
+            continue
+        m = orders[:n]
+        a = np.sqrt((4 * n * n - 1) / (n * n - m * m))
+        b = np.sqrt(
+            ((n - 1) ** 2 - m * m) * (2 * n + 1) / ((n * n - m * m) * (2 * n - 3))
+        )
+        p[n, :n] = a * sine * p[n - 1, :n] - b * p[n - 2, :n]
+        scaled[n, :n] = a * sine * scaled[n - 1, :n] - b * scaled[n - 2, :n]
+        dp[n, :n] = (
+            a * (cosine * p[n - 1, :n] + sine * dp[n - 1, :n]) - b * dp[n - 2, :n]
+        )
+    return p, dp, scaled * orders
 
-    return in_coeff
+
+def _terms(phi, lmax, *, gradient=False):
+    x, c = np.sin(phi), np.cos(phi)
+    # Switch algorithms when recovering cos(phi) from sin(phi) loses
+    # precision. Only an actual pole has zero horizontal radius.
+    if c < 0.05:
+        return _polar_terms(lmax, x, 0.0 if abs(phi) == np.pi / 2 else c)
+    if gradient:
+        p, derivative = lplm_d1(lmax, x)
+        return p, c * derivative, p * np.arange(lmax + 1) / c
+    return lplm(lmax, x), None, None
+
+
+def in_coeff_potential(phi, q, lmax, degrees):
+    return np.power(q, degrees)[:, None] * _terms(phi, lmax)[0]
 
 
 def sum_potential(in_coeff, cosin, cilm):
-    cosm_sinm_sum = cilm[0] * cosin[0] + cilm[1] * cosin[1]
-    pot = np.sum(in_coeff * (cosm_sinm_sum))
-    return pot
+    return np.sum(in_coeff * (cilm[0] * cosin[0] + cilm[1] * cosin[1]))
 
 
-def in_coeff_r_derivative(x, q, lmax, degrees):
-    p = lplm(lmax, x)
-    q = np.power(q, degrees)
-
-    l_coeff = np.tile(q * (degrees + 1), (lmax + 1, 1)).T
-    in_coeff = l_coeff * p
-
-    return in_coeff
+def in_coeff_r_derivative(phi, q, lmax, degrees):
+    return (degrees + 1)[:, None] * in_coeff_potential(phi, q, lmax, degrees)
 
 
-def in_coeff_lat_derivative(x, q, lmax, degrees):
-    pole = np.allclose(x, -1) | np.allclose(x, 1)
-    if not pole:
-        _, p_d1 = lplm_d1(lmax, x)
-        q = np.power(q, degrees)
-        l_coeff = np.tile(q, (lmax + 1, 1)).T
-        in_coeff = l_coeff * p_d1
-    else:
-        in_coeff = 0.0
-
-    return in_coeff
+def in_coeff_lat_derivative(phi, q, lmax, degrees):
+    return np.power(q, degrees)[:, None] * _terms(phi, lmax, gradient=True)[1]
 
 
-def sum_lat_derivative(in_coeff, cosin, cilm):
-    if not np.all(in_coeff == 0.0):
-        cosm_sinm_sum = cilm[0] * cosin[0] + cilm[1] * cosin[1]
-        lat_d = np.sum(in_coeff * (cosm_sinm_sum))
-    else:
-        lat_d = 0.0
-
-    return lat_d
-
-
-def in_coeff_lon_derivative(x, q, lmax, degrees, m_coeff):
-    pole = np.allclose(x, -1) | np.allclose(x, 1)
-    if not pole:
-        p = lplm(lmax, x)
-        q = np.power(q, degrees)
-        l_coeff = np.tile(q, (lmax + 1, 1)).T
-        in_coeff = l_coeff * m_coeff * p
-    else:
-        in_coeff = 0.0
-
-    return in_coeff
+def in_coeff_lon_derivative(phi, q, lmax, degrees):
+    return np.power(q, degrees)[:, None] * _terms(phi, lmax, gradient=True)[2]
 
 
 def sum_lon_derivative(in_coeff, cosin, cilm):
-    if not np.all(in_coeff == 0.0):
-        lon_d = np.sum(in_coeff * (-cilm[1] * cosin[0] + cilm[0] * cosin[1]))
-    else:
-        lon_d = 0.0
-
-    return lon_d
+    return np.sum(in_coeff * (cilm[0] * cosin[1] - cilm[1] * cosin[0]))
 
 
-def in_coeff_gradient(x, q, lmax, degrees, m_coeff):
-
-    p, p_d1 = lplm_d1(lmax, x)
-    q = np.power(q, degrees)
-
-    l_coeff_1 = np.tile(q, (lmax + 1, 1)).T
-    l_coeff_rad_d = np.tile(q * (degrees + 1), (lmax + 1, 1)).T
-
-    in_coeff_rad_d = l_coeff_rad_d * p
-
-    if p_d1 is not None:
-        in_coeff_lat_d = l_coeff_1 * p_d1
-        in_coeff_lon_d = l_coeff_1 * m_coeff * p
-    else:
-        in_coeff_lat_d = in_coeff_lon_d = 0.0
-
-    in_coeff = (in_coeff_rad_d, in_coeff_lat_d, in_coeff_lon_d)
-
-    return in_coeff
+def in_coeff_gradient(phi, q, lmax, degrees):
+    p, north, east = _terms(phi, lmax, gradient=True)
+    powers = np.power(q, degrees)[:, None]
+    return powers * (degrees + 1)[:, None] * p, powers * north, powers * east
 
 
 def sum_gradient(in_coeff, cosin, cilm):
-    cosm_sinm_sum = cilm[0] * cosin[0] + cilm[1] * cosin[1]
-
-    rad_d = np.sum(in_coeff[0] * (cosm_sinm_sum))
-
-    if not np.all(in_coeff[1:] == 0.0):
-        lat_d = np.sum(in_coeff[1] * (cosm_sinm_sum))
-        lon_d = np.sum(in_coeff[2] * (-cilm[1] * cosin[0] + cilm[0] * cosin[1]))
-    else:
-        lat_d = lon_d = 0.0
-
-    return (lat_d, lon_d, rad_d)
+    radial, north, east = in_coeff
+    return (
+        sum_potential(north, cosin, cilm),
+        sum_lon_derivative(east, cosin, cilm),
+        sum_potential(radial, cosin, cilm),
+    )
 
 
-def in_coeff_gravity_anomaly(x, q, lmax, degrees):
-    p = lplm(lmax, x)
+def in_coeff_gravity_anomaly(phi, q, lmax, degrees):
+    p = _terms(phi, lmax)[0]
     q = np.power(q, degrees)
 
     l_coeff = np.tile(q * (degrees - 1), (lmax + 1, 1)).T

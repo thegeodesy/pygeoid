@@ -42,7 +42,9 @@ def test_lplm_d_None():
     pytest.importorskip("pyshtools")
 
     l_max = 2190
-    x = [-1, -0.999999, 0.999999, 1]
+    x = [-1, 1]
+    for point in (-0.999999, 0.999999):
+        assert legendre.lplm_d1(4, point)[1] is not None
     lpmn_d = [legendre.lplm_d1(l_max, xi)[1] for xi in x]
     np.testing.assert_array_equal(lpmn_d, None)
 

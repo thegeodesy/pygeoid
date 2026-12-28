@@ -48,10 +48,10 @@ def lplm_d1(lmax, x):
         Values of Plm(x) for all orders and degrees.
     Plm_d(x) : {(lmax + 1, lmax + 1), None} array
         Values of Plm_d(x) for all orders and degrees.
-        Will return None if `x` is very close or equal
-        to -1 or 1.
+        The derivative in x is singular for order one at the endpoints.
+        Return None there.
     """
-    if not (np.allclose(-1, x) or np.allclose(1, x)):
+    if abs(x) != 1:
         index = _lplm_index(lmax)
         p, p_d1 = _backend().PlmBar_d1(lmax, x)
         return p[index], p_d1[index]
