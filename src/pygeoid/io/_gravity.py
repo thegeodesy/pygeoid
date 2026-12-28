@@ -15,7 +15,7 @@ from thegeodesy.metrology import Quantity, SourceRegistry
 from thegeodesy.referencing import Epoch
 from thegeodesy.referencing.stations import HeightAboveMark, StationHistory
 
-from pygeoid.fields import GravityObservations, GravityRow
+from pygeoid.models import GravityObservations, GravityRow
 
 
 def _label(key):

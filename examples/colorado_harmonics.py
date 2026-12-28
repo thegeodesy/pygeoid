@@ -26,7 +26,6 @@ from thegeodesy import __version__ as core_version
 from thegeodesy.gravity import GRS80
 
 from pygeoid import __version__, u
-from pygeoid.fields import evaluate_model
 from pygeoid.io import (
     fetch_datasets,
     read_gravd_ms05,
@@ -34,6 +33,7 @@ from pygeoid.io import (
     read_refb,
     verify_datasets,
 )
+from pygeoid.models import evaluate_model
 
 INPUTS = (
     ("colorado.ms05", "median-debiased-1hz"),

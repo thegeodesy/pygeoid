@@ -99,7 +99,7 @@ class GravityModel:
     Examples
     --------
     >>> from pygeoid import u
-    >>> from pygeoid.fields import GravityModel
+    >>> from pygeoid.models import GravityModel
     >>> from thegeodesy.numerics import Harmonics
     >>> model = GravityModel(name="Test", body="Moon", gm=4.9e12*u.m**3/u.s**2,
     ...     radius=1738*u.km, tide_system=None,

@@ -72,7 +72,7 @@ def test_permanent_degree_two_potential():
     from thegeodesy.numerics import Harmonics
     from thegeodesy.referencing import Epoch
 
-    from pygeoid.fields import GravityModel, convert_tide, evaluate_model
+    from pygeoid.models import GravityModel, convert_tide, evaluate_model
 
     radius = 6378137 * u.m
     phi = [0, 30, -30, 90] * u.deg

@@ -9,7 +9,7 @@ from thegeodesy.gravity import GRS80
 from thegeodesy.numerics import harmonic_index
 
 from pygeoid import u
-from pygeoid.fields import evaluate_model
+from pygeoid.models import evaluate_model
 from pygeoid.io import _catalogue, _refb, datasets, read_refb
 from pygeoid.reductions import harmonic_reduction
 

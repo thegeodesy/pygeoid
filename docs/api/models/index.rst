@@ -1,7 +1,9 @@
-Fields (`pygeoid.fields`)
+Models (`pygeoid.models`)
 =========================
 
-.. automodule:: pygeoid.fields
+.. automodule:: pygeoid.models
+   :members:
+   :imported-members:
 
 Use ``thegeodesy.fields`` for sites, scalar, vector and tensor samples
 and their spatial derivatives.

@@ -13,7 +13,7 @@ from thegeodesy.metrology import Quantity
 from thegeodesy.referencing.heights import Height, VerticalReference
 
 from pygeoid import u
-from pygeoid.fields import GravitySurvey
+from pygeoid.models import GravitySurvey
 from pygeoid.reductions import NormalGravityReduction
 
 SPHERE = LevelEllipsoid(

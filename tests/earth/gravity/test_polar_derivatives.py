@@ -5,7 +5,7 @@ import pytest
 from thegeodesy import u
 from thegeodesy.numerics import Harmonics, associated_legendre
 
-from pygeoid.fields import GravityModel, evaluate_model
+from pygeoid.models import GravityModel, evaluate_model
 from pygeoid.reductions import harmonic_reduction
 
 

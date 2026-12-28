@@ -14,7 +14,7 @@ from thegeodesy.metrology import Quantity, propagate
 from thegeodesy.referencing import Epoch
 
 from pygeoid.estimation import fit_two_mode_gravity
-from pygeoid.fields import GravityObservations, GravityRow
+from pygeoid.models import GravityObservations, GravityRow
 
 R = 6371000
 K = 1e-8 * R

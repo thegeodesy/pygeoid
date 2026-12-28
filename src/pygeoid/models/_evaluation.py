@@ -55,7 +55,7 @@ def evaluate_model(model, latitude, longitude, radius, *, omega=None, block_size
     Examples
     --------
     >>> from pygeoid import u
-    >>> from pygeoid.fields import GravityModel, evaluate_model
+    >>> from pygeoid.models import GravityModel, evaluate_model
     >>> from thegeodesy.numerics import Harmonics
     >>> model = GravityModel(name="Test", body="Earth", tide_system=None,
     ...     gm=4.096e14*u.m**3/u.s**2, radius=6400*u.km,

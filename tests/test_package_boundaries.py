@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pygeoid
 
-PACKAGES = {"fields", "reductions", "bvp", "estimation", "io"}
+PACKAGES = {"models", "reductions", "bvp", "estimation", "io"}
 
 
 def test_supported_package_roots():
@@ -17,10 +17,10 @@ def test_supported_package_roots():
     packages = {p.parent.name for p in root.glob("*/__init__.py")}
     assert PACKAGES <= packages <= PACKAGES | remaining
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
-    assert find_spec("pygeoid.fields._sites") is None
+    assert find_spec("pygeoid.fields") is None
     assert find_spec("pygeoid.earth.tides.permanent") is None
-    for module in ("core", "operators", "potential", "integrals"):
-        assert find_spec(f"pygeoid.fields.{module}") is None
+    for module in ("_sites", "core", "operators", "potential", "integrals"):
+        assert find_spec(f"pygeoid.models.{module}") is None
     for module in ("centrifugal", "normal", "ggm", "spherical_harmonics", "integrals"):
         assert find_spec(f"pygeoid.earth.gravity.{module}") is None
     assert not list((root / "numerics").glob("*.py"))
@@ -54,19 +54,24 @@ def test_scientific_package_direction():
                     "gmeterpy",
                 }, (relative, name)
                 if project == "pygeoid":
-                    assert package in {owner, "fields", "u", "__version__"}, (
+                    assert package in {owner, "models", "u", "__version__"}, (
                         relative,
                         name,
                     )
 
 
-def test_fields_import_in_fresh_interpreter(tmp_path):
+def test_models_import_in_fresh_interpreter(tmp_path):
     code = """
 import sys
-import pygeoid.fields
-import thegeodesy
+from importlib.util import find_spec
+import pygeoid.models
+import thegeodesy.fields
+assert find_spec("pygeoid.fields") is None
+assert not hasattr(pygeoid, "fields")
+assert pygeoid.models.GravityModel.__module__.startswith("pygeoid.models.")
+assert thegeodesy.fields.FieldSites
 assert pygeoid.u is thegeodesy.u
-assert not {"FieldSites","FieldEvaluation","evaluate_monopole"}.intersection(vars(pygeoid.fields))
+assert not {"FieldSites","FieldEvaluation","evaluate_monopole"}.intersection(vars(pygeoid.models))
 assert not {'gmeterpy','pandas','joblib','pyshtools','astropy'}.intersection(sys.modules)
 assert not {'pygeoid.io','pygeoid.estimation','pygeoid.bvp','pygeoid.reductions'}.intersection(sys.modules)
 """

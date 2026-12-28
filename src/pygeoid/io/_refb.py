@@ -7,7 +7,7 @@ from re import compile as compile_pattern
 import numpy as np
 from thegeodesy.numerics import Harmonics, harmonic_size
 
-from pygeoid.fields import GravityModel, ModelSource
+from pygeoid.models import GravityModel, ModelSource
 
 from ._catalogue import datasets
 
@@ -69,7 +69,7 @@ def read_refb(path, *, gm, radius, normalisation, condon_shortley, tide_system, 
 
     Returns
     -------
-    pygeoid.fields.GravityModel
+    pygeoid.models.GravityModel
         Coefficients through degree and order 2190. Degrees zero and
         one are stored as supplied zeros. Only degrees 2 to 2190
         contribute. The model alone cannot predict absolute gravity.

@@ -10,18 +10,14 @@ Use ``thegeodesy.gravity.centrifugal`` for rotation about the body-fixed
 z axis. Supply angular speed in radians per second. Model evaluations
 already include rotation when an angular speed is specified.
 
-Global Gravity Field Model (`pygeoid.fields`)
+Global Gravity Field Model (`pygeoid.models`)
 ---------------------------------------------
 
-.. autoclass:: pygeoid.fields.GravityModel
-   :members:
-
-.. autoclass:: pygeoid.fields.ModelEvaluation
-   :members:
-
-.. autofunction:: pygeoid.fields.evaluate_model
-
-.. autofunction:: pygeoid.fields.convert_tide
+Use :class:`pygeoid.models.GravityModel` for a published coefficient
+model. :func:`pygeoid.models.evaluate_model` returns a
+:class:`pygeoid.models.ModelEvaluation` with the selected model and
+harmonic results. Use :func:`pygeoid.models.convert_tide` for a change
+of tide convention.
 
 Spherical-Harmonic Gravity Helpers (`pygeoid.reductions`)
 ---------------------------------------------------------
