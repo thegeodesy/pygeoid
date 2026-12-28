@@ -121,7 +121,8 @@ class EllipsoidalHarmonicCoordinates(EllipsoidalCoordinates):
         u_ax2 = self.u_ax**2
         k = np.sqrt(u_ax2 + le2)
 
-        w = np.sqrt(u_ax2 + le2 * sinrlat) / k
+        # The latitude tangent has squared length u² + E² sin²(beta).
+        w = np.sqrt(u_ax2 + le2 * sinrlat**2) / k
         uwk = self.u_ax / (w * k)
 
         shape = np.broadcast_shapes(self.rlat.shape, self.lon.shape, self.u_ax.shape)
@@ -138,13 +139,14 @@ class EllipsoidalHarmonicCoordinates(EllipsoidalCoordinates):
         }
 
     def scale_factors(self):
-        """Return ellipsoidal-harmonic scale factors."""
+        """Return angular scales in length per radian and a dimensionless axis scale."""
         le2 = self.ellipsoid.linear_eccentricity**2
         u_ax2 = self.u_ax**2
         k = np.sqrt(u_ax2 + le2)
 
-        sf_rlat = np.sqrt(u_ax2 + le2 * np.sin(self.rlat) ** 2) / u.radian
-        sf_u_ax = sf_rlat / k
+        tangent = np.sqrt(u_ax2 + le2 * np.sin(self.rlat) ** 2)
+        sf_rlat = tangent / u.radian
+        sf_u_ax = tangent / k
         sf_lon = k * np.cos(self.rlat) / u.radian
 
         return {"lon": sf_lon, "rlat": sf_rlat, "u_ax": sf_u_ax}
