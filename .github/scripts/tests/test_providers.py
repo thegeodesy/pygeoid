@@ -160,9 +160,9 @@ class RegionalChecks(unittest.TestCase):
             result = providers.probe("Japan", "daily")
             self.assertEqual(result["status"], "access")
             observed = monitor.observe(
-                "Japan", providers.inventory()["Japan"], "daily", lambda *_: result, {}
+                "Japan", providers.inventory()["Japan"], "daily", lambda *_: result
             )
-            self.assertEqual(observed["event"], "opened")
+            self.assertEqual(observed["status"], "access")
             self.assertEqual(observed["metrics"]["registry"], "JaLC")
             self.assertNotIn("passed", result["levels"].values())
         with (
