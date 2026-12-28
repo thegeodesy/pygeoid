@@ -8,7 +8,7 @@ from numpy.testing import assert_allclose
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import save_record
-from thegeodesy.geometry import Ellipsoid, Position, Site
+from thegeodesy.geometry import Ellipsoid, GeodesicPath, Position, Site
 from thegeodesy.metrology import Quantity, propagate
 from thegeodesy.numerics import Harmonics
 from thegeodesy.referencing import Epoch, Interval
@@ -21,7 +21,7 @@ from thegeodesy.referencing.stations import (
 
 from pygeoid.estimation import fit_two_mode_gravity
 from pygeoid.io import read_gravity
-from pygeoid.models import GravityModel, GravityRow, compare_gravity
+from pygeoid.models import GravityModel, GravityRow, compare_gravity, gravity_profile
 
 
 def read(paths):
@@ -672,3 +672,55 @@ def test_conflicting_tie_reference_across_files(tmp_path):
     read(tmp_path / "b")
     with pytest.raises(ValueError, match="Conflicting mark"):
         read([tmp_path / "a", tmp_path / "b"])
+
+
+def test_directed_tie_from_geodesic_profile_at_recorded_heights(tmp_path):
+    data = network()
+    b = data["samples"]["B"]
+    (segment,) = b["history"].segments
+    # Independent Cartesian control, a quarter of the equator east of A.
+    # Both reports are 1 m above their bolts. B is 100 m above the sphere.
+    radius = 6371000.0
+    pos = replace(segment.site.position, xyz=[0, radius + 99, 0] * u.m)
+    site = replace(segment.site, position=pos)
+    b["history"] = StationHistory([replace(segment, site=site)])
+    data["marks"]["B"] = mark(b)
+    data["evidence"]["B"] = reading(b, 2)
+    save_record(tmp_path / "line", data)
+    survey = read(tmp_path / "line")
+
+    path = GeodesicPath([0, 0] * u.deg, [0, 90] * u.deg, ellipsoid=pos.ellipsoid)
+    model = GravityModel(
+        name="monopole",
+        body="Earth",
+        frame="F",
+        tide_system="zero-tide",
+        gm=3.986e14 * u.m**3 / u.s**2,
+        radius=radius * u.m,
+        coefficients=Harmonics([1], [0]),
+    )
+    profile = gravity_profile(
+        model,
+        path,
+        [0, np.pi * radius / 2] * u.m,
+        height=[0, 100] * u.m,
+        frame="F",
+        epoch=pos.epoch,
+        ids=survey.sites.ids,
+        omega=1e-4 * u.rad / u.s,
+    )
+    prediction = survey.operator.apply(profile.harmonics.magnitude)
+
+    # Allow a few ulps at the Earth radius and the scale of each full
+    # reading (~10^9 µGal), before taking the small directed difference.
+    assert_allclose(
+        profile.sites.xyz.nominal.m_as(u.m),
+        survey.sites.xyz.nominal.m_as(u.m),
+        atol=3e-9,
+        rtol=0,
+    )
+    g = 3.986e14 * (1 / (radius + 100) ** 2 - 1 / radius**2) - 1e-8 * 100
+    assert prediction.ids == ("line",)
+    assert_allclose(
+        prediction.values.nominal.m_as(u.uGal), [1e8 * g], atol=6e-7, rtol=0
+    )
