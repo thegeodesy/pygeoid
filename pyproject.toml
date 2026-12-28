@@ -34,7 +34,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-cov"]
+fetch = ["thegeodesy[fetch]>=0.0.3"]
+test = ["pytest", "pytest-cov", "thegeodesy[fetch]>=0.0.3"]
 dev = ["build", "check-wheel-contents", "packaging", "pre-commit", "pytest", "pytest-cov", "ruff", "twine", "uv"]
 docs = [
   "sphinx>=8",
