@@ -2,11 +2,9 @@
 
 from dataclasses import dataclass, replace
 
-import numpy as np
-from thegeodesy import u
 from thegeodesy.conventions import tide_system
-from thegeodesy.gravity import GRS80, HarmonicEvaluation, evaluate_harmonics
-from thegeodesy.metrology import magnitude_in
+from thegeodesy.earth import tide_c20
+from thegeodesy.gravity import HarmonicEvaluation, evaluate_harmonics
 from thegeodesy.numerics import Harmonics, harmonic_index
 
 from ._model import GravityModel
@@ -24,13 +22,6 @@ class ModelEvaluation:
 
     model: GravityModel
     harmonics: HarmonicEvaluation
-
-
-def _coordinate(value, unit):
-    data = magnitude_in(value, unit)
-    if np.ma.is_masked(value.magnitude) or np.asarray(data).dtype.kind not in "iuf":
-        raise ValueError("Expected unmasked real coordinates")
-    return np.asarray(data, dtype=float)
 
 
 def evaluate_model(model, latitude, longitude, radius, *, omega=None, block_size=64):
@@ -111,6 +102,12 @@ def convert_tide(model, target, *, amplitude, k20=0.30190):
         The amplitude and Love number are treated as exact. This operation
         does not transform station coordinates or the normal field.
 
+    Raises
+    ------
+    TypeError, ValueError
+        If the model lacks an Earth C20 term, the source and target are
+        not distinct supported systems or the parameters are invalid.
+
     Notes
     -----
     For expansion radius R and GRS80 radius a, the zero-tide minus
@@ -118,6 +115,8 @@ def convert_tide(model, target, *, amplitude, k20=0.30190):
     See Mäkinen (2021), The permanent tide and the International
     Height Reference Frame IHRF, equation (29c).
     """
+    if not isinstance(model, GravityModel):
+        raise TypeError("Expected GravityModel")
     target = tide_system(target)
     if (
         model.body != "Earth"
@@ -128,19 +127,8 @@ def convert_tide(model, target, *, amplitude, k20=0.30190):
         raise ValueError(
             "Require Earth C20 and distinct zero-tide and tide-free systems"
         )
-    value = _coordinate(amplitude, u.m**2 / u.s**2)
-    if value.ndim or not np.isfinite(value):
-        raise ValueError("Expected a scalar potential amplitude")
-    if (
-        isinstance(k20, bool)
-        or not isinstance(k20, float | int | np.floating)
-        or not np.isfinite(k20)
-        or k20 <= 0
-    ):
-        raise ValueError("Expected a positive finite Love number")
-    r = model.radius.m_as(u.m)
-    delta = (
-        k20 * value * r / model.gm.m_as(u.m**3 / u.s**2) * (r / GRS80.a.m_as(u.m)) ** 2
+    delta = tide_c20(
+        gm=model.gm, reference_radius=model.radius, amplitude=amplitude, k20=k20
     )
     c = model.coefficients.cosine.copy()
     c[harmonic_index(2, 0)] += delta if target == "zero-tide" else -delta

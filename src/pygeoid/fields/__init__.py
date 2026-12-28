@@ -1,4 +1,4 @@
-"""Field abstractions and operators."""
+"""Gravity models, survey observations and comparisons."""
 
 from ._comparison import GravityComparison, compare_gravity
 from ._evaluation import ModelEvaluation, convert_tide, evaluate_model
