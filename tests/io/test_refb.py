@@ -69,7 +69,7 @@ def test_model(edition):
     assert model.coefficients.sine[harmonic_index(2, 2)] == 2e-6
 
     # At the equator and zero longitude only P20 contributes.
-    result = evaluate_model(model, 0 * u.deg, 0 * u.deg, model.radius)
+    result = evaluate_model(model, 0 * u.deg, 0 * u.deg, model.radius).harmonics
     expected = 4.096e14 / 6400000 * 1e-6 * np.sqrt(5) / 2
     np.testing.assert_allclose(result.field.potential.magnitude, expected, rtol=1e-15)
 

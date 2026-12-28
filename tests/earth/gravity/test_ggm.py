@@ -30,14 +30,14 @@ def test_degree_selection(egm96):
 
 def test_ellipsoid(egm96):
     sites = spherical(0.0)
-    gravitation = evaluate_model(egm96, *sites)
+    gravitation = evaluate_model(egm96, *sites).harmonics
     result = harmonic_reduction(egm96, *sites, reference=GRS80)
     # ICGEM tabulates potential to six decimal places and the acceleration
     # and height functionals to at least seven.
     for actual, unit, column, decimals in [
         (gravitation.field.potential, u.m**2 / u.s**2, "potential_ell", 6),
         (gravitation.field.magnitude, u.mGal, "gravitation", 7),
-        (result.total.field.magnitude, u.mGal, "gravity_ell", 7),
+        (result.total.harmonics.field.magnitude, u.mGal, "gravity_ell", 7),
         (result.spherical_disturbance, u.mGal, "gravity_disturbance_sa", 7),
         (result.spherical_anomaly, u.mGal, "gravity_anomaly_sa", 7),
         (result.height_anomaly, u.m, "height_anomaly_ell", 7),

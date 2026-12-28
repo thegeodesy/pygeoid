@@ -41,7 +41,7 @@ class HarmonicReduction:
         """Gravity magnitude less normal gravity, or None for a high-pass band."""
         if self.total.model.first_degree:
             return None
-        return self.total.field.magnitude - self.normal
+        return self.total.harmonics.field.magnitude - self.normal
 
     @property
     def spherical_disturbance(self):
@@ -53,7 +53,7 @@ class HarmonicReduction:
         """Spherical disturbance less twice the disturbing potential over radius."""
         return (
             self.spherical_disturbance
-            - 2 * self.disturbing.potential / self.total.radius
+            - 2 * self.disturbing.potential / self.total.harmonics.radius
         )
 
     @property
@@ -173,19 +173,20 @@ def harmonic_reduction(
     total = evaluate_model(
         model, latitude, longitude, radius, omega=reference.omega, block_size=block_size
     )
+    locations = total.harmonics
     disturbing = harmonic_field(
         _residual(model, reference),
-        total.latitude,
-        total.longitude,
-        total.radius,
+        locations.latitude,
+        locations.longitude,
+        locations.radius,
         gm=model.gm,
         reference_radius=model.radius,
         block_size=block_size,
     )
 
     # Rotational symmetry permits the inverse transformation at longitude zero.
-    phi = total.latitude.m_as(u.rad)
-    r = total.radius.m_as(u.m)
+    phi = locations.latitude.m_as(u.rad)
+    r = locations.radius.m_as(u.m)
     c = np.where(abs(phi) == np.pi / 2, 0.0, np.cos(phi))
     xyz = np.stack([r * c, np.zeros_like(r), r * np.sin(phi)], axis=-1)
     _, geodetic, h = erfa.gc2gde(

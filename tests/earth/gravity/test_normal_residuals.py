@@ -84,7 +84,7 @@ def test_degree_bands_subtract_reference_and_apply_datum_only_once():
 def test_explicit_zero_monopole_keeps_degree_two_signal():
     coefficients = np.zeros((2, 3, 3))
     coefficients[0, 2, 0] = 1e-6
-    result = evaluate_model(field(coefficients), *SITES)
+    result = evaluate_model(field(coefficients), *SITES).harmonics
 
     # Fully normalised P20 is -sqrt(5)/2 on the equator.
     expected = -np.sqrt(5) / 2 * 1e-6 * GM / RADIUS

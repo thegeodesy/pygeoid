@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
-from thegeodesy.gravity import GravityObservables, harmonic_observables
+from thegeodesy.gravity import HarmonicSamples, sample_harmonics
 from thegeodesy.metrology import Quantity
 
 from ._gravity import GravityObservations
@@ -15,7 +15,7 @@ from ._model import GravityModel
 class GravityComparison:
     """Modelled gravity and observed minus modelled residuals.
 
-    The `field` holds the rotating model at each point in `data.sites`
+    The `harmonics` attribute contains shared harmonic samples in `data.sites`
     order, with potential in m²/s² and accelerations in m/s². `samples`
     holds the corresponding magnitudes in µGal. `prediction` and
     `residuals` are in µGal in observation order. Their signed responses
@@ -25,7 +25,7 @@ class GravityComparison:
     data: GravityObservations
     model: GravityModel
     omega: u.Quantity
-    field: GravityObservables
+    harmonics: HarmonicSamples
     samples: ObservationVector
     prediction: ObservationVector
     residuals: ObservationVector
@@ -142,20 +142,22 @@ def compare_gravity(
     elif not isinstance(gm, Quantity) or gm.nominal.shape or gm.nominal != model.gm:
         raise ValueError("Expected a scalar measurement of the model GM")
 
-    xyz = Quantity.stack(
-        site.position.xyz[i] for site in data.sites.points.values() for i in range(3)
-    )
-    field = harmonic_observables(
+    harmonics = sample_harmonics(
         model.coefficients,
-        xyz,
+        data.sites,
+        body=model.body,
         gm=gm,
         reference_radius=model.radius,
         omega=omega,
         coefficient_modes=coefficient_modes,
         block_size=block_size,
     )
-    samples = ObservationVector(data.sites.ids, field.magnitude.to(u.uGal))
+    samples = ObservationVector(
+        harmonics.magnitude.ids, harmonics.magnitude.values.to(u.uGal)
+    )
     prediction = data.operator.apply(samples)
     obs = data.observations
     residuals = ObservationVector(obs.ids, obs.values - prediction.values)
-    return GravityComparison(data, model, omega, field, samples, prediction, residuals)
+    return GravityComparison(
+        data, model, omega, harmonics, samples, prediction, residuals
+    )

@@ -36,7 +36,7 @@ def test_dipole_limits_across_meridians(sign):
     lat = sign * np.array([89.7, 89.8, 89.99999999, 90, 90, 90])
     lon = np.array([30, 45, 75, 0, 90, 160])
     radius = R * np.array([1, 1, 1.1, 1, 1, 1])
-    result = evaluate_model(field, lat * u.deg, lon * u.deg, radius)
+    result = evaluate_model(field, lat * u.deg, lon * u.deg, radius).harmonics
 
     phi, lam = np.deg2rad(lat), np.deg2rad(lon)
     c = np.where(abs(lat) == 90, 0, np.cos(phi))
@@ -67,7 +67,7 @@ def test_zonal_latitude_limit(lat):
     coeff = np.zeros((2, 3, 3))
     coeff[0, 2, 0] = 1 / np.sqrt(5)
     field = model(coeff)
-    result = evaluate_model(field, lat * u.deg, 42 * u.deg, R)
+    result = evaluate_model(field, lat * u.deg, 42 * u.deg, R).harmonics
     # d P2(sin phi)/d phi = 3 sin phi cos phi.
     phi = np.deg2rad(lat)
     expected = 0 if abs(lat) == 90 else 3 * np.sin(phi) * np.cos(phi)
