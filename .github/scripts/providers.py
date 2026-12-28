@@ -1,11 +1,13 @@
 """Scheduled probes of public regional sources and original dataset editions."""
 
+import json
+import ssl
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from math import ceil
 from pathlib import PurePosixPath
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -22,10 +24,13 @@ _PAGES = {
     ),
     "auvergne": (("auvergne.experiment", "Auvergne"),),
     "australia": (
-        ("Australia", "gravity"),
+        ("Australia", "Gravity Project"),
         ("australia.icsm", "Gravity_field_model_test_data"),
     ),
-    "new-zealand": (("New-Zealand", "gravity"), ("new-zealand.linz", "53531")),
+    "new-zealand": (
+        ("New-Zealand", "GNS Science Dataset Catalogue"),
+        ("new-zealand.linz", "LINZ Data Service"),
+    ),
     "japan": (("Japan", "2026_001"), ("japan.airborne", "2026_002")),
     "lake-superior": (("Lake-Superior", "gravity"), ("lake-superior.noaa", "bathymet")),
 }
@@ -49,6 +54,17 @@ _RECORDS = {
     "auvergne.gravity": (0, 244009),
 }
 _PAGE_LIMIT = 262144
+_GNS_ID = "D4AA56B8-8DBD-4EC6-A292-7F90D55E751D"
+_METADATA = {
+    "New-Zealand": f"https://data.gns.cri.nz/metadata/srv/api/records/{_GNS_ID}/formatters/xml",
+    "new-zealand.linz": "https://data.linz.govt.nz/services/api/v1/layers/53531/",
+    "Japan": "https://api.japanlinkcenter.org/dois/10.57499/GSI_GRAV_2026_001",
+    "japan.airborne": "https://api.japanlinkcenter.org/dois/10.57499/GSI_GRAV_2026_002",
+}
+_JAPAN = {
+    "Japan": "JGSN2016 Land Gravity Data",
+    "japan.airborne": "Airborne Gravity Data",
+}
 
 
 def _pages():
@@ -88,7 +104,8 @@ def inventory():
             edition="discovery",
             access="public",
             url_sha256=sha256(url.encode()).hexdigest(),
-            budget_bytes=_PAGE_LIMIT,
+            metadata=_METADATA.get(key),
+            budget_bytes=_PAGE_LIMIT * (2 if key in _METADATA else 1),
         )
     for d in entries:
         f = d.file
@@ -104,9 +121,14 @@ def inventory():
     return resources
 
 
-def _discovery(url, marker):
-    """Prove access to a recognisable page or companion without caching it."""
-    request = Request(url, headers={"Accept-Encoding": "identity"})
+def _request(url):
+    request = Request(
+        url,
+        headers={
+            "Accept-Encoding": "identity",
+            "User-Agent": "PyGeoid source monitor/1.0 (+https://github.com/thegeodesy/pygeoid)",
+        },
+    )
     with urlopen(request, timeout=20) as response:
         final = urlsplit(response.geturl())
         if response.status != 200 or final.scheme != "https":
@@ -123,28 +145,96 @@ def _discovery(url, marker):
         )
     ):
         raise PermissionError("Access review required")
-    if marker == "%PDF-":
-        matched = sample.startswith(b"%PDF-")
+    return final, sample
+
+
+def _metadata(key):
+    url = _METADATA[key]
+    final, sample = _request(url)
+    if final.hostname != urlsplit(url).hostname:
+        raise PermissionError("Unexpected metadata redirect")
+    if key == "New-Zealand":
+        if not all(
+            word in sample
+            for word in (
+                _GNS_ID.encode(),
+                b"Gravity Survey Data",
+                b"10.21420/DRDW-VC72",
+            )
+        ):
+            raise RuntimeError("Unexpected GNS record")
+    elif key == "new-zealand.linz":
+        layer = json.loads(sample)
+        fields = {f["name"] for f in layer["data"]["fields"]}
+        if (
+            layer["id"] != 53531
+            or layer["type"] != "layer"
+            or layer["title"]
+            != "NZ Airborne Gravity Flight Lines at Elevation (2013-2014)"
+            or layer["data"]["feature_count"] != 947685
+            or not {
+                "Line_Id",
+                "UTC_Time",
+                "UTC_Date",
+                "Relative_Gravity",
+                "Ellipsoidal_Height",
+            }
+            <= fields
+        ):
+            raise RuntimeError("Unexpected LINZ layer")
     else:
-        matched = marker.lower().encode() in body
-    if (
-        not matched
-        and marker == "53531"
-        and final.hostname == "data.linz.govt.nz"
-        and b"linz" in body
-        and b"data-service" in body
-    ):
-        # The client-rendered portal can be reachable without proving layer access.
+        record = json.loads(sample)["data"]
+        if (
+            record["siteId"] != "SI/GSI"
+            or record["doi"] != url.split("/dois/")[1]
+            or _JAPAN[key] not in {v["title"] for v in record["title_list"]}
+        ):
+            raise RuntimeError("Unexpected JaLC registration")
+    return len(sample)
+
+
+def _discovery(key, url, marker):
+    """Verify a catalogue route and bind dynamic portals to dataset metadata."""
+    try:
+        final, sample = _request(url)
+    except URLError as error:
+        # A verified DOI record cannot establish access to the GSI server.
+        if (
+            key not in _JAPAN
+            or not isinstance(error.reason, ssl.SSLError)
+            or getattr(error.reason, "reason", None)
+            != "UNSAFE_LEGACY_RENEGOTIATION_DISABLED"
+        ):
+            raise
         return {
-            "levels": {"L1": "passed", "L2": "unverified"},
-            "metrics": {"sample_bytes": len(sample)},
+            "status": "access",
+            "levels": {"L1": "failed", "L2": "untested"},
+            "metrics": {
+                "primary": "tls_incompatible",
+                "registry": "JaLC",
+                "metadata_bytes": _metadata(key),
+            },
         }
+    matched = (
+        sample.startswith(b"%PDF-")
+        if marker == "%PDF-"
+        else marker.lower().encode() in sample.lower()
+    )
     if not matched:
         raise RuntimeError("Unexpected discovery page")
-    return {
-        "levels": {"L1": "passed", "L2": "passed"},
-        "metrics": {"sample_bytes": len(sample)},
-    }
+    metrics = {"sample_bytes": len(sample)}
+    if key == "New-Zealand" and (
+        final.hostname != "data.gns.cri.nz" or _GNS_ID not in final.fragment
+    ):
+        raise RuntimeError("GNS DOI points to another record")
+    if key == "new-zealand.linz" and (
+        final.hostname != "data.linz.govt.nz"
+        or not final.path.startswith("/layer/53531-")
+    ):
+        raise RuntimeError("Unexpected LINZ link")
+    if key in _METADATA:
+        metrics["metadata_bytes"] = _metadata(key)
+    return {"levels": {"L1": "passed", "L2": "passed"}, "metrics": metrics}
 
 
 def _records(key, path):
@@ -189,7 +279,7 @@ def _probe(key, mode):
         return {"levels": {}, "status": "manual"}
     pages = dict(_pages())
     if key in pages:
-        return _discovery(*pages[key])
+        return _discovery(key, *pages[key])
     item = {d.file.id: d for d in datasets()}[key]
     full = mode in {"monthly", "candidate"}
     metrics = {}

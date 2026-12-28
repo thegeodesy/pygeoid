@@ -1,6 +1,8 @@
 """Exercise regional checks without requesting any provider or using a cache."""
 
 import io
+import json
+import ssl
 import sys
 import unittest
 from dataclasses import replace
@@ -8,11 +10,12 @@ from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import check_data
+import monitor
 import providers
 
 
@@ -66,12 +69,106 @@ class RegionalChecks(unittest.TestCase):
             with self.assertRaises(KeyError):
                 providers.probe("https://example.org", "daily")
 
-    def test_generic_portal_does_not_verify_layer(self):
-        page = Response(b"<html>LINZ data-service</html>")
-        page.geturl = lambda: "https://data.linz.govt.nz/layer/53531/"
-        with patch("providers.urlopen", return_value=page):
-            report = providers.probe("new-zealand.linz", "daily")
-        self.assertEqual(report["levels"], {"L1": "passed", "L2": "unverified"})
+    def test_linz_portal_requires_layer_controls(self):
+        key = "new-zealand.linz"
+        layer = dict(
+            id=53531,
+            type="layer",
+            title="NZ Airborne Gravity Flight Lines at Elevation (2013-2014)",
+            data=dict(
+                feature_count=947685,
+                fields=[
+                    {"name": k}
+                    for k in (
+                        "Line_Id",
+                        "UTC_Time",
+                        "UTC_Date",
+                        "Relative_Gravity",
+                        "Ellipsoidal_Height",
+                    )
+                ],
+            ),
+        )
+        for count in (947685, 0):
+            layer["data"]["feature_count"] = count
+            page = Response(b"LINZ Data Service")
+            page.geturl = lambda: "https://data.linz.govt.nz/layer/53531-nz/"
+            data = Response(json.dumps(layer).encode())
+            data.geturl = lambda: providers._METADATA[key]
+            with patch("providers.urlopen", side_effect=[page, data]) as fetch:
+                if count:
+                    self.assertEqual(
+                        providers.probe(key, "daily")["levels"]["L2"], "passed"
+                    )
+                    self.assertIn(
+                        "PyGeoid", fetch.call_args.args[0].get_header("User-agent")
+                    )
+                else:
+                    with self.assertRaises(RuntimeError):
+                        providers.probe(key, "daily")
+
+    def test_gns_identifier(self):
+        key = "New-Zealand"
+        url = providers._METADATA[key]
+        for ident in (providers._GNS_ID, "other"):
+            page = Response(b"GNS Science Dataset Catalogue")
+            page.geturl = lambda ident=ident: (
+                "https://data.gns.cri.nz/catalog#/metadata/" + ident
+            )
+            data = Response(
+                (providers._GNS_ID + " Gravity Survey Data 10.21420/DRDW-VC72").encode()
+            )
+            data.geturl = lambda: url
+            with patch("providers.urlopen", side_effect=[page, data]):
+                if ident == "other":
+                    with self.assertRaises(RuntimeError):
+                        providers.probe(key, "weekly")
+                else:
+                    self.assertEqual(
+                        providers.probe(key, "weekly")["levels"]["L2"], "passed"
+                    )
+
+    def test_japanese_registry_is_only_partial_evidence(self):
+        error = ssl.SSLError()
+        error.reason = "UNSAFE_LEGACY_RENEGOTIATION_DISABLED"
+
+        def record():
+            data = Response(
+                json.dumps(
+                    dict(
+                        data=dict(
+                            siteId="SI/GSI",
+                            doi="10.57499/GSI_GRAV_2026_001",
+                            title_list=[dict(title="JGSN2016 Land Gravity Data")],
+                        )
+                    )
+                ).encode()
+            )
+            data.geturl = lambda: providers._METADATA["Japan"]
+            return data
+
+        with patch("providers.urlopen", side_effect=[URLError(error), record()]):
+            result = providers.probe("Japan", "daily")
+            self.assertEqual(result["status"], "access")
+            observed = monitor.observe(
+                "Japan", providers.inventory()["Japan"], "daily", lambda *_: result, {}
+            )
+            self.assertEqual(observed["event"], "opened")
+            self.assertEqual(observed["metrics"]["registry"], "JaLC")
+            self.assertNotIn("passed", result["levels"].values())
+        with (
+            patch("providers.urlopen", side_effect=[URLError(error), record()]),
+            self.assertRaises(RuntimeError),
+        ):
+            providers.probe("japan.airborne", "daily")
+        with (
+            patch(
+                "providers.urlopen",
+                side_effect=URLError(ssl.SSLCertVerificationError()),
+            ),
+            self.assertRaises(URLError),
+        ):
+            providers.probe("Japan", "daily")
 
     def test_access_and_rate_limits(self):
         for code, expected in [(429, HTTPError), (403, PermissionError)]:
