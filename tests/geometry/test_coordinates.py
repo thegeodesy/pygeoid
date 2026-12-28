@@ -1,5 +1,6 @@
 import astropy.units as u
 import numpy as np
+import pytest
 
 from pygeoid.geometry.coordinates import (
     BaseCoordinates,
@@ -123,7 +124,9 @@ def test_geodetic_roundtrip_preserves_ellipsoid():
 
 def test_geodetic_unit_vectors_and_scale_factors():
     ellipsoid = Ellipsoid("intl")
-    coordinates = GeodeticCoordinates(30 * u.deg, 40 * u.deg, 100 * u.m, ellipsoid=ellipsoid)
+    coordinates = GeodeticCoordinates(
+        30 * u.deg, 40 * u.deg, 100 * u.m, ellipsoid=ellipsoid
+    )
 
     sinlon, coslon = np.sin(coordinates.lon), np.cos(coordinates.lon)
     sinlat, coslat = np.sin(coordinates.lat), np.cos(coordinates.lat)
@@ -167,45 +170,46 @@ def test_ellipsoidal_harmonic_roundtrip_preserves_ellipsoid():
     assert_cartesian_equal(coordinates.to_cartesian(), cartesian)
 
 
-def test_ellipsoidal_harmonic_unit_vectors_and_scale_factors():
-    ellipsoid = Ellipsoid("intl")
-    coordinates = EllipsoidalHarmonicCoordinates(
-        30 * u.deg, 40 * u.deg, 1e7 * u.m, ellipsoid=ellipsoid
-    )
+@pytest.mark.parametrize("ellipsoid", [Ellipsoid("intl"), Ellipsoid("sphere")])
+@pytest.mark.parametrize("beta", [-30.0, 0.0, 30.0])
+def test_harmonic_basis_against_cartesian_derivatives(ellipsoid, beta):
+    point = np.array([np.deg2rad(beta), np.deg2rad(40.0), 1e7])
 
-    sinlon, coslon = np.sin(coordinates.lon), np.cos(coordinates.lon)
-    sinrlat, cosrlat = np.sin(coordinates.rlat), np.cos(coordinates.rlat)
-    le2 = ellipsoid.linear_eccentricity**2
-    u_ax2 = coordinates.u_ax**2
-    k = np.sqrt(u_ax2 + le2)
-    w = np.sqrt(u_ax2 + le2 * sinrlat) / k
-    uwk = coordinates.u_ax / (w * k)
+    def coordinates(q):
+        return EllipsoidalHarmonicCoordinates(
+            q[0] * u.rad, q[1] * u.rad, q[2] * u.m, ellipsoid=ellipsoid
+        )
 
-    assert_vector_equal(
-        coordinates.unit_vectors(),
-        {
-            "lon": (-sinlon, coslon, 0 * u.one),
-            "rlat": (-sinrlat * coslon / w, -sinrlat * sinlon / w, uwk * cosrlat),
-            "u_ax": (
-                uwk * cosrlat * coslon,
-                uwk * cosrlat * sinlon,
-                sinrlat / w,
-            ),
-        },
+    def xyz(q):
+        c = coordinates(q).to_cartesian()
+        return np.array([x.to_value(u.m) for x in (c.x, c.y, c.z)])
+
+    axes = coordinates(point).unit_vectors()
+    columns = np.array(
+        [
+            [component.to_value(u.one) for component in axes[key]]
+            for key in ("rlat", "lon", "u_ax")
+        ]
     )
-    assert_scale_factors_equal(
-        coordinates.scale_factors(),
-        {
-            "lon": k * np.cos(coordinates.rlat) / u.radian,
-            "rlat": np.sqrt(u_ax2 + le2 * np.sin(coordinates.rlat) ** 2)
-            / u.radian,
-            "u_ax": (
-                np.sqrt(u_ax2 + le2 * np.sin(coordinates.rlat) ** 2)
-                / u.radian
-                / k
-            ),
-        },
-    )
+    np.testing.assert_allclose(columns @ columns.T, np.eye(3), atol=2e-15, rtol=0)
+
+    # Steps of 1e-5 rad and 100 m (1e-5 of the radius) balance
+    # truncation and subtraction roundoff in central differences.
+    scales = coordinates(point).scale_factors()
+    units = {"rlat": u.m / u.rad, "lon": u.m / u.rad, "u_ax": u.one}
+    for key, axis, step in zip(
+        units, columns, np.diag([1e-5, 1e-5, 100.0]), strict=True
+    ):
+        delta = xyz(point + step) - xyz(point - step)
+        np.testing.assert_allclose(
+            scales[key].to_value(units[key]),
+            np.linalg.norm(delta) / (2 * step.sum()),
+            rtol=2e-10,
+            atol=0,
+        )
+        np.testing.assert_allclose(
+            axis, delta / np.linalg.norm(delta), atol=2e-10, rtol=0
+        )
 
 
 def test_ellipsoidal_coordinates_get_independent_default_ellipsoids():
