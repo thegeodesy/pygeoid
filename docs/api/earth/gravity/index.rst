@@ -3,14 +3,8 @@ Gravity (`pygeoid.earth.gravity`)
 
 .. automodule:: pygeoid.earth.gravity
 
-Normal Gravity (`pygeoid.earth.gravity.normal`)
-------------------------------------------------
-
-.. autoclass:: pygeoid.earth.gravity.normal.LevelEllipsoid
-   :members:
-   :inherited-members:
-
-.. autofunction:: pygeoid.earth.gravity.normal.surface_normal_gravity_clairaut
+Normal fields and level ellipsoids are provided by
+``thegeodesy.gravity``. The global model uses its GRS80 field by default.
 
 Centrifugal Potential (`pygeoid.earth.gravity.centrifugal`)
 -----------------------------------------------------------

@@ -1,13 +1,19 @@
 import numpy as _np
 from astropy.coordinates import SphericalDifferential
 from pyshtools.shclasses import SHGravCoeffs as _SHGravCoeffs
+from thegeodesy import u as _units
+from thegeodesy.gravity import GRS80 as _GRS80
+from thegeodesy.gravity import LevelEllipsoid as _LevelEllipsoid
+from thegeodesy.gravity import normal_field as _normal_field
 
 from pygeoid.conventions import units as u
 from pygeoid.conventions.constants.iers2010 import k20
 from pygeoid.earth.gravity import spherical_harmonics as _expand
 from pygeoid.earth.gravity.centrifugal import Centrifugal as _Centrifugal
-from pygeoid.earth.gravity.normal import LevelEllipsoid as _LevelEllipsoid
 from pygeoid.fields.potential.base import PotentialBase as _PotentialBase
+from pygeoid.geometry import EllipsoidalHarmonicCoordinates as _Harmonic
+from pygeoid.geometry import GeodeticCoordinates as _Geodetic
+from pygeoid.geometry.surfaces import Ellipsoid as _Surface
 
 
 class GlobalGravityFieldModel:
@@ -38,9 +44,10 @@ class GlobalGravityFieldModel:
     errors : ~pygeoid.conventions.units.Quantity
         Uncertainties of the spherical harmonic coefficients. It should have
         the same shape as `coeffs`.
-    ell : instance of the `pygeoid.earth.gravity.normal.LevelEllipsoid`
-        Reference ellipsoid to which noramal gravity field is referenced to.
-        Default is `None` (default ellipsoid will be used).
+    ell : thegeodesy.gravity.LevelEllipsoid, optional
+        Reference normal field. Defaults to GRS80. Its surface defines
+        the coordinates used for normal gravity and the ellipsoid normal.
+        The model keeps its own gravitational parameter and radius.
     omega : ~pygeoid.conventions.units.Quantity
         Angular rotation rate of the body.
 
@@ -70,13 +77,15 @@ class GlobalGravityFieldModel:
         else:
             raise ValueError("Not a valid `tide_system`!")
 
-        if ell is not None:
-            self._ell = ell
-        else:
-            self._ell = _LevelEllipsoid()
-
+        self._ell = _GRS80 if ell is None else ell
+        if not isinstance(self._ell, _LevelEllipsoid):
+            raise TypeError("Supply a thegeodesy.gravity.LevelEllipsoid")
+        self._surface = _Surface(
+            a=self._ell.a.m_as(_units.m) * u.m,
+            f=self._ell.surface.flattening * u.dimensionless_unscaled,
+        )
         if omega is None:
-            omega = self._ell.omega
+            omega = self._ell.omega.m_as(_units.rad / _units.s) / u.s
 
         coeffs = coeffs.astype(_np.float128)
         self._coeffs = _SHGravCoeffs.from_array(
@@ -89,6 +98,16 @@ class GlobalGravityFieldModel:
             set_degree0=False,
             copy=True,
         )
+
+    def _reference_gravity(self, position):
+        """Evaluate the shared field at the physical Cartesian point."""
+        point = _Harmonic.from_cartesian(position.cartesian, ellipsoid=self._surface)
+        normal = _normal_field(
+            point.rlat.to_value(u.rad) * _units.rad,
+            point.u_ax.to_value(u.m) * _units.m,
+            field=self._ell,
+        )
+        return normal.gravity.m_as(_units.m / _units.s**2) * u.m / u.s**2
 
     def to_tide_system(self, tide_system: str):
         r"""Convert model to another tide system.
@@ -133,7 +152,7 @@ class GlobalGravityFieldModel:
             raise ValueError("Tide system of the model is None (not specified)!")
 
         A = -1.9444 * u.m**2 / u.s**2
-        a = _LevelEllipsoid("GRS80").a
+        a = _GRS80.a.m_as(_units.m) * u.m
 
         r0a = self._coeffs.r0 / a
         r0gm = self._coeffs.r0 / self._coeffs.gm
@@ -223,15 +242,19 @@ class GlobalGravityFieldModel:
     def _anomalous(self):
         """Return `SHGravPotential` class instance for anomalous potential."""
         _dc = _np.zeros_like(self._coeffs.coeffs)
-        _dc[0, 0, 0] = 1 + (self._ell.gm - self._coeffs.gm) / self._coeffs.gm
+        gm = self._ell.gm.m_as(_units.m**3 / _units.s**2) * u.m**3 / u.s**2
+        _dc[0, 0, 0] = 1 + (gm - self._coeffs.gm) / self._coeffs.gm
 
-        ngm = self._ell.gm / self._coeffs.gm
-        nr = self._ell.a / self._coeffs.r0
+        ngm = gm / self._coeffs.gm
+        nr = self._ell.a.m_as(_units.m) * u.m / self._coeffs.r0
 
         zmax = min(5, self._coeffs.lmax // 2)
         for i in range(1, zmax + 1):
             _dc[0, 2 * i, 0] += (
-                ngm * _np.power(nr, 2 * i) * -self._ell.j2n(i) / _np.sqrt(4 * i + 1)
+                ngm
+                * _np.power(nr, 2 * i)
+                * -self._ell.zonal(2 * i)
+                / _np.sqrt(4 * i + 1)
             )
 
         return SHGravPotential(
@@ -328,8 +351,7 @@ class GlobalGravityFieldModel:
         """
         g = self._gravity.gradient(position)
 
-        ellharm = position.represent_as("ellipsoidalharmonic")
-        gamma = self._ell.normal_gravity(ellharm.rlat, ellharm.u_ax)
+        gamma = self._reference_gravity(position)
 
         return g - gamma
 
@@ -425,13 +447,14 @@ class GlobalGravityFieldModel:
 
         apot = self._anomalous.potential(position)
 
-        ellharm = position.represent_as("ellipsoidalharmonic")
-        gamma = self._ell.normal_gravity(ellharm.rlat, ellharm.u_ax)
+        gamma = self._reference_gravity(position)
 
         zeta = apot / gamma
 
         if ref_pot is not None:
-            zeta -= (ref_pot - self._ell.surface_potential) / gamma
+            unit = _units.m**2 / _units.s**2
+            surface = self._ell.surface_potential.m_as(unit) * u.m**2 / u.s**2
+            zeta -= (ref_pot - surface) / gamma
 
         return zeta
 
@@ -471,11 +494,10 @@ class GlobalGravityFieldModel:
         dapot_lon = self._anomalous._derivative(position, "lon")
         dapot_rad = self._anomalous._derivative(position, "r")
 
-        ellharm = position.represent_as("ellipsoidalharmonic")
-        geod = position.represent_as("geodetic")
+        geod = _Geodetic.from_cartesian(position.cartesian, ellipsoid=self._surface)
         sph = position.represent_as("spherical")
 
-        gamma = self._ell.normal_gravity(ellharm.rlat, ellharm.u_ax)
+        gamma = self._reference_gravity(position)
 
         denom_eta = gamma * sph.radius * _np.cos(sph.lat)
         eta = -(dapot_lon / denom_eta) * u.rad
@@ -522,10 +544,9 @@ class GlobalGravityFieldModel:
 
         dapot_lon = self._anomalous._derivative(position, "lon")
 
-        ellharm = position.represent_as("ellipsoidalharmonic")
         sph = position.represent_as("spherical")
 
-        gamma = self._ell.normal_gravity(ellharm.rlat, ellharm.u_ax)
+        gamma = self._reference_gravity(position)
 
         denom = gamma * sph.radius * _np.cos(sph.lat)
         eta = (-dapot_lon / denom) * u.rad
@@ -567,11 +588,10 @@ class GlobalGravityFieldModel:
         dapot_lat = self._anomalous._derivative(position, "lat")
         dapot_rad = self._anomalous._derivative(position, "r")
 
-        ellharm = position.represent_as("ellipsoidalharmonic")
-        geod = position.represent_as("geodetic")
+        geod = _Geodetic.from_cartesian(position.cartesian, ellipsoid=self._surface)
         sph = position.represent_as("spherical")
 
-        gamma = self._ell.normal_gravity(ellharm.rlat, ellharm.u_ax)
+        gamma = self._reference_gravity(position)
 
         nu = geod.lat - sph.lat
         cnu = _np.cos(nu)

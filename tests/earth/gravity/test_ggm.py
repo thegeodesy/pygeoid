@@ -9,13 +9,14 @@ import pytest
 
 pytest.importorskip("pyshtools")
 from pyshtools.shio import read_icgem_gfc
+from thegeodesy.gravity import GRS80
 
-from pygeoid.geometry import Position
 from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel
-from pygeoid.earth.gravity.normal import LevelEllipsoid
 from pygeoid.earth.gravity.spherical_harmonics import get_lmax
+from pygeoid.geometry import Position
+from pygeoid.geometry.surfaces import Ellipsoid
 
-ell = LevelEllipsoid("GRS80")
+ell = Ellipsoid("GRS80")
 
 path = os.path.dirname(os.path.abspath(__file__))
 
@@ -26,7 +27,7 @@ def read_test_model():
     tarfile.open(model_fname, "r:gz").extract("egm96.gfc", path=temp_path)
     cnm, gm, r0 = read_icgem_gfc(os.path.join(temp_path, "egm96.gfc"))
     model = GlobalGravityFieldModel(
-        cnm * u.dimensionless_unscaled, gm=gm * u.m**3 / u.s**2, r0=r0 * u.m, ell=ell
+        cnm * u.dimensionless_unscaled, gm=gm * u.m**3 / u.s**2, r0=r0 * u.m, ell=GRS80
     )
     return model
 

@@ -1,221 +1,184 @@
+"""Exercise the shared normal field at PyGeoid coordinate boundaries."""
 
-#import os
-import pytest
-import numpy as np
 import astropy.units as u
-import pygeoid.geometry.coordinates.transform as transform
-from pygeoid.earth.gravity.normal import LevelEllipsoid
-from pygeoid.earth.gravity.normal import surface_normal_gravity_clairaut
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+from thegeodesy import u as units
+from thegeodesy.gravity import (
+    GRS80,
+    clairaut_gravity,
+    normal_field,
+    normal_gravity,
+    surface_gravity,
+    vertical_gradient,
+    zonal_potential,
+)
+
+from pygeoid.geometry.coordinates import transform
+from pygeoid.geometry.surfaces import Ellipsoid
+
+SURFACE = Ellipsoid(a=GRS80.a.m_as(units.m) * u.m, f=GRS80.surface.flattening * u.one)
+G = units.m / units.s**2
+POT = units.m**2 / units.s**2
 
 
-def test_init():
-    with pytest.raises(ValueError):
-        ell = LevelEllipsoid('xxx')
-
-
-def test_short_long_names():
-    ell = LevelEllipsoid()
-    assert ell._surface_potential == ell.surface_potential
-    assert ell._gamma_e == ell.equatorial_normal_gravity
-    assert ell._gamma_p == ell.polar_normal_gravity
-    assert ell._gravity_flattening == ell.gravity_flattening
-    assert ell._j2 == ell.j2
-
-def test_against_GRS80():
-    # Moritz, H., 1980. Geodetic reference system 1980.
-    # Bulletin géodésique, 54(3), pp.395-405.
-    ell = LevelEllipsoid('GRS80')
+def test_against_grs80():
+    # Moritz, H. (2000). Geodetic Reference System 1980.
+    # Journal of Geodesy 74, 128-133. doi:10.1007/s001900050278.
+    ell = SURFACE
     # geometric constants
     np.testing.assert_equal(ell.a.value, 6378137.0)
     np.testing.assert_almost_equal(ell.b.value, 6356752.3141, decimal=4)
-    np.testing.assert_almost_equal(ell.linear_eccentricity.value,
-                                   521854.0097, decimal=4)
-    np.testing.assert_almost_equal(ell.polar_curvature_radius.value,
-                                   6399593.6259, decimal=4)
-    np.testing.assert_almost_equal(ell.eccentricity_squared.value,
-                                   0.00669438002290, decimal=14)
-    np.testing.assert_almost_equal(ell.second_eccentricity_squared.value,
-                                   0.00673949677548, decimal=14)
-    np.testing.assert_almost_equal(ell.flattening.value,
-                                   0.00335281068118, decimal=14)
-    np.testing.assert_almost_equal(ell.reciprocal_flattening.value,
-                                   298.257222101, decimal=9)
-    np.testing.assert_almost_equal(ell.quadrant_distance.value,
-                                   10001965.7293, decimal=4)
-    np.testing.assert_almost_equal(ell.surface_area.value * 1e-014,
-                                   5.10065622, decimal=8)
-    np.testing.assert_almost_equal(ell.volume.value * 1e-021,
-                                   1.08320732, decimal=8)
+    np.testing.assert_almost_equal(
+        ell.linear_eccentricity.value, 521854.0097, decimal=4
+    )
+    np.testing.assert_almost_equal(
+        ell.polar_curvature_radius.value, 6399593.6259, decimal=4
+    )
+    np.testing.assert_almost_equal(
+        ell.eccentricity_squared.value, 0.00669438002290, decimal=14
+    )
+    np.testing.assert_almost_equal(
+        ell.second_eccentricity_squared.value, 0.00673949677548, decimal=14
+    )
+    np.testing.assert_almost_equal(ell.flattening.value, 0.00335281068118, decimal=14)
+    np.testing.assert_almost_equal(
+        ell.reciprocal_flattening.value, 298.257222101, decimal=9
+    )
+    np.testing.assert_almost_equal(
+        ell.quadrant_distance.value, 10001965.7293, decimal=4
+    )
+    np.testing.assert_almost_equal(
+        ell.surface_area.value * 1e-014, 5.10065622, decimal=8
+    )
+    np.testing.assert_almost_equal(ell.volume.value * 1e-021, 1.08320732, decimal=8)
 
     # mean radius
-    kind = 'arithmetic'
+    kind = "arithmetic"
+    np.testing.assert_almost_equal(ell.mean_radius(kind).value, 6371008.7714, decimal=4)
+    kind = "same_area"
+    np.testing.assert_almost_equal(ell.mean_radius(kind).value, 6371007.1810, decimal=4)
+    kind = "same_volume"
+    np.testing.assert_almost_equal(ell.mean_radius(kind).value, 6371000.7900, decimal=4)
+
     np.testing.assert_almost_equal(
-        ell.mean_radius(kind).value, 6371008.7714, decimal=4)
-    kind = 'same_area'
-    np.testing.assert_almost_equal(ell.mean_radius(kind).value,
-                                   6371007.1810, decimal=4)
-    kind = 'same_volume'
-    np.testing.assert_almost_equal(ell.mean_radius(kind).value,
-                                   6371000.7900, decimal=4)
-
-    # physical constants
-    np.testing.assert_almost_equal(ell.surface_potential.value,
-                                   62636860.850, decimal=3)
-    np.testing.assert_almost_equal(ell.equatorial_normal_gravity.value,
-                                   9.7803267715, decimal=10)
-    np.testing.assert_almost_equal(ell.polar_normal_gravity.value,
-                                   9.8321863685, decimal=10)
-    np.testing.assert_almost_equal(ell.gravity_flattening.value,
-                                   0.005302440112, decimal=12)
-    np.testing.assert_almost_equal(ell._k.value,
-                                   0.001931851353, decimal=12)
-
-    np.testing.assert_almost_equal(ell.m.value,
-                                   0.00344978600308, decimal=14)
-    np.testing.assert_almost_equal(ell.j2n(n=2).value,
-                                   -0.00000237091222, decimal=14)
-    np.testing.assert_almost_equal(ell.j2n(n=3).value,
-                                   0.00000000608347, decimal=14)
-    np.testing.assert_almost_equal(ell.j2n(n=4).value,
-                                   -0.00000000001427, decimal=14)
-
-    np.testing.assert_almost_equal(ell.surface_normal_gravity(45. * u.deg).value,
-                                   9.806199203, decimal=9)
-
-    np.testing.assert_almost_equal(ell.conventional_gravity_coeffs()[-1].value,
-                                   0.0000058, decimal=7)
-
-    # other
-    np.testing.assert_almost_equal(ell.mean_normal_gravity.value,
-                                   9.797644656, decimal=9)
+        GRS80.surface_potential.m_as(POT), 62636860.850, decimal=3
+    )
     np.testing.assert_almost_equal(
-        ell.surface_normal_gravity(45. * u.deg).value,
-        9.806199203, decimal=9)
+        GRS80.equatorial_gravity.m_as(G), 9.7803267715, decimal=10
+    )
+    np.testing.assert_almost_equal(
+        GRS80.polar_gravity.m_as(G), 9.8321863685, decimal=10
+    )
+    np.testing.assert_almost_equal(GRS80.gravity_flattening, 0.005302440112, decimal=12)
+    np.testing.assert_almost_equal(
+        GRS80.somigliana_constant, 0.001931851353, decimal=12
+    )
+    np.testing.assert_almost_equal(GRS80.m, 0.00344978600308, decimal=14)
+    np.testing.assert_almost_equal(GRS80.zonal(4), -0.00000237091222, decimal=14)
+    np.testing.assert_almost_equal(GRS80.zonal(6), 0.00000000608347, decimal=14)
+    np.testing.assert_almost_equal(GRS80.zonal(8), -0.00000000001427, decimal=14)
+    np.testing.assert_almost_equal(GRS80.mean_gravity.m_as(G), 9.797644656, decimal=9)
+    np.testing.assert_almost_equal(
+        surface_gravity(45 * units.deg).m_as(G), 9.806199203, decimal=9
+    )
 
 
-def test_surface_gravity_potential():
-    ell = LevelEllipsoid('GRS80')
-    # geodetic latitude
-    lat = np.arange(-90, 90, 0.1, dtype=float) * u.deg
-    rlat, _, u_ax = transform.geodetic_to_ellipsoidal(lat=lat,
-                                                   lon=0.0*u.deg,
-                                                   height=0.0*u.m, ell=ell)
-    gravity_potential_0 = ell.gravity_potential(rlat, u_ax)
-    np.testing.assert_almost_equal(
-        ell.surface_potential.value,
-        gravity_potential_0.value, decimal=5)
-    geoclat, _, radius = transform.geodetic_to_spherical(lat=lat,
-                                                         lon=0.0*u.deg,
-                                                         height=0.0*u.m, ell=ell)
-    gravity_potential_sph_0 = ell.gravity_potential_sph(geoclat, radius)
-    np.testing.assert_almost_equal(
-        ell.surface_potential.value,
-        gravity_potential_sph_0.value, decimal=5)
-    np.testing.assert_almost_equal(
-        gravity_potential_sph_0.value,
-        gravity_potential_0.value, decimal=5)
+def test_surface_gravity_and_potential():
+    lat = np.linspace(-90, 90, 1801) * u.deg
+    phi = lat.to_value(u.rad) * units.rad
+    beta, _, axis = transform.geodetic_to_ellipsoidal(
+        lat=lat, lon=0 * u.deg, height=0 * u.m, ell=SURFACE
+    )
+    geocentric, _, radius = transform.geodetic_to_spherical(
+        lat=lat, lon=0 * u.deg, height=0 * u.m, ell=SURFACE
+    )
+
+    result = normal_field(
+        beta.to_value(u.rad) * units.rad, axis.to_value(u.m) * units.m
+    )
+    expansion = zonal_potential(
+        geocentric.to_value(u.rad) * units.rad, radius.to_value(u.m) * units.m
+    )
+    exact = surface_gravity(phi)
+    approx = clairaut_gravity(phi, model=GRS80)
+
+    assert_allclose(
+        result.gravity_potential.m_as(POT),
+        GRS80.surface_potential.m_as(POT),
+        rtol=0,
+        atol=1.0e-7,
+    )
+    assert_allclose(
+        expansion.m_as(POT), result.gravity_potential.m_as(POT), rtol=0, atol=2.0e-6
+    )
+    assert_allclose(result.gravity.m_as(G), exact.m_as(G), rtol=0, atol=4.0e-14)
+    assert_allclose(exact.m_as(G), approx.m_as(G), rtol=0, atol=5e-7)
+    assert_allclose(
+        approx.m_as(units.mGal),
+        clairaut_gravity(phi, model="1980").m_as(units.mGal),
+        rtol=0,
+        atol=0.1,
+    )
+    assert_allclose(
+        vertical_gradient(phi).m_as(units.s**-2), -0.3086e-5, rtol=0, atol=5e-9
+    )
 
 
 def test_potential():
-    ell = LevelEllipsoid('GRS80')
+    # Retain the signed Cartesian grid and bound peak memory by processing
+    # four planes at a time. Every point lies outside the reference surface.
+    r = np.geomspace(SURFACE.b.value, 1e8, num=100)
+    r = np.append(-r[::-1], r)
+    for block in np.split(r, 50):
+        x, y, z = np.meshgrid(block, r, r, indexing="ij") * u.m
+        lat, _, radius = transform.cartesian_to_spherical(x, y, z)
+        beta, _, axis = transform.cartesian_to_ellipsoidal(x, y, z, ell=SURFACE)
+        result = normal_field(
+            beta.to_value(u.rad) * units.rad, axis.to_value(u.m) * units.m
+        )
 
-    n_test = 100  # * 2
-    r_ = np.geomspace(ell.b.value, 1e8, num=n_test)
-    r_ = np.append(-r_[::-1], r_)
-    x, y, z = np.meshgrid(r_, r_, r_, indexing='ij') * u.m
-
-    sphlat, _, radius = transform.cartesian_to_spherical(x, y, z)
-    cond = radius < ell.polar_equation(sphlat)
-
-    x_ = np.ma.masked_where(cond, x).compressed()
-    y_ = np.ma.masked_where(cond, y).compressed()
-    z_ = np.ma.masked_where(cond, z).compressed()
-
-    sphlat, _, radius = transform.cartesian_to_spherical(x_, y_, z_)
-    rlat, _, u_ax = transform.cartesian_to_ellipsoidal(x_, y_, z_, ell=ell)
-    gravity_potential_ell = ell.gravity_potential(rlat, u_ax)
-    gravity_potential_sph = ell.gravity_potential_sph(sphlat, radius)
-
-    np.testing.assert_almost_equal(
-        gravity_potential_sph.value,
-        gravity_potential_ell.value, decimal=4)
-
-    gravitational_potential_ell = ell.gravitational_potential(rlat, u_ax)
-    gravitational_potential_sph = ell.gravitational_potential_sph(
-        sphlat, radius)
-
-    np.testing.assert_almost_equal(
-        gravitational_potential_sph.value,
-        gravitational_potential_ell.value, decimal=4)
+        for centrifugal, expected in [
+            (True, result.gravity_potential),
+            (False, result.gravitational_potential),
+        ]:
+            expanded = zonal_potential(
+                lat.to_value(u.rad) * units.rad,
+                radius.to_value(u.m) * units.m,
+                centrifugal=centrifugal,
+            )
+            assert_allclose(expanded.m_as(POT), expected.m_as(POT), rtol=0, atol=5e-5)
 
 
-def test_surface_normal_gravity():
-    ell = LevelEllipsoid('GRS80')
-    np.testing.assert_almost_equal(
-        ell.surface_normal_gravity(0. * u.deg).value,
-        ell.equatorial_normal_gravity.value, decimal=9)
-    np.testing.assert_almost_equal(
-        ell.surface_normal_gravity(90. * u.deg).value,
-        ell.polar_normal_gravity.value, decimal=9)
+def test_height_dependence_uses_geodetic_latitude():
+    lat, h = np.meshgrid(np.arange(-90, 90, 0.5), np.arange(1, 1e4, 100))
+    beta, _, axis = transform.geodetic_to_ellipsoidal(
+        lat=lat * u.deg, lon=0 * u.deg, height=h * u.m, ell=SURFACE
+    )
+    closed = normal_field(
+        beta.to_value(u.rad) * units.rad, axis.to_value(u.m) * units.m
+    )
+    approx = normal_gravity(
+        lat * units.deg, ellipsoidal_height=h * units.m, law="equator"
+    )
 
-    # geodetic latitude
-    lat = np.arange(-90, 90, 0.1, dtype=float) * u.deg
-    rlat, _, u_ax = transform.geodetic_to_ellipsoidal(lat=lat,
-                                                   lon=0.0 * u.deg,
-                                                   height=0.0 * u.m, ell=ell)
-
-    normal_gravity_somigliana = ell.surface_normal_gravity(lat)
-    normal_gravity_ell = ell.normal_gravity(rlat, u_ax)
-
-    np.testing.assert_almost_equal(
-        normal_gravity_somigliana.value,
-        normal_gravity_ell.value,
-        decimal=9)
-
-    # approximate formula (Clairaut)
-    beta, beta1 = ell.conventional_gravity_coeffs()
-    ge = ell.equatorial_normal_gravity
-    latrad = np.radians(lat)
-    normal_gravity_approx = ge*(1 + beta*np.sin(latrad)**2 -
-                                beta1*np.sin(2*latrad)**2)
-
-    np.testing.assert_almost_equal(
-        normal_gravity_somigliana.value,
-        normal_gravity_approx.value,
-        decimal=6)
-
-    np.testing.assert_almost_equal(
-        surface_normal_gravity_clairaut(lat, '1980').to('mGal').value,
-        normal_gravity_approx.to('mGal').value,
-        decimal=1)
+    assert_allclose(approx.m_as(G), closed.gravity.m_as(G), atol=1.5e-6, rtol=0)
+    assert_allclose(
+        normal_gravity(lat * units.deg, ellipsoidal_height=h * units.m).m_as(G),
+        closed.gravity.m_as(G),
+        atol=4.0e-14,
+        rtol=0,
+    )
 
 
-def test_normal_gravity_gradient():
-    ell = LevelEllipsoid('GRS80')
-    # geodetic latitude
-    lat = np.arange(-90, 90, 0.5, dtype=float) * u.deg
-    grad_ell_0 = ell.surface_vertical_normal_gravity_gradient(lat)
-    np.testing.assert_almost_equal(
-        grad_ell_0.value, -0.3086e-5,
-        decimal=8)
+def test_pure_shape_is_not_a_normal_field():
+    from pygeoid.earth.gravity.ggm import GlobalGravityFieldModel
 
-
-def test_normal_gravity():
-    ell = LevelEllipsoid('GRS80')
-    # geodetic latitude
-    lat = np.arange(-90, 90, 0.5, dtype=np.float64) * u.deg
-    height = np.arange(1, 10e3, 100, dtype=np.float64) * u.m
-    latv, heightv = np.meshgrid(lat, height, indexing='xy')
-
-    height_corr = ell.height_correction(latv, heightv)
-    normal_gravity_somigliana = ell.surface_normal_gravity(latv)
-    normal_gravity_1 = normal_gravity_somigliana + height_corr
-
-    rlat, _, u_ax = transform.geodetic_to_ellipsoidal(lat=latv,
-                                                   lon=0.0*u.deg, height=heightv, ell=ell)
-    normal_gravity_2 = ell.normal_gravity(rlat, u_ax)
-
-    np.testing.assert_almost_equal(
-        normal_gravity_1.value,
-        normal_gravity_2.value,
-        decimal=6)
+    with pytest.raises(TypeError, match="LevelEllipsoid"):
+        GlobalGravityFieldModel(
+            np.zeros((2, 3, 3)) * u.one,
+            3986005e8 * u.m**3 / u.s**2,
+            6378137 * u.m,
+            ell=SURFACE,
+        )
