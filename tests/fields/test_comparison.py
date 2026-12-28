@@ -62,7 +62,9 @@ def data(values=None, offset=None):
 def test_site_and_observation_order():
     survey = data()
     result = compare_gravity(survey, MODEL, block_size=1, **OPTIONS)
-    assert result.samples.ids == ("z", "x")
+    assert result.harmonics.field.samples.sites is survey.sites
+    assert result.harmonics.field.gradient.frame == survey.sites.frame
+    assert result.harmonics.magnitude.ids == result.samples.ids == ("z", "x")
     assert result.prediction.ids == result.residuals.ids == ("station", "tie", "level")
     assert result.data.sites.epochs == (T, T + Interval(1))
     assert result.data.rows["tie"].parents == ("a", "b")

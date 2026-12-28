@@ -38,9 +38,11 @@ def test_evaluate_at_ordered_repeated_sites():
         tide_system=None,
         coefficients=Harmonics([1], [0]),
     )
-    field = evaluate_model(
+    evaluated = evaluate_model(
         model, [0, 30, 0] * u.deg, [90, 120, 90] * u.deg, sites.radii.nominal
-    ).field
+    )
+    assert evaluated.model is model
+    field = evaluated.harmonics.field
     assert_allclose(
         -field.outward.magnitude, result.inward.values.nominal.magnitude, rtol=2e-15
     )

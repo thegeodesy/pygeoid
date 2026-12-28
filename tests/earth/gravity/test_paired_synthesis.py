@@ -38,7 +38,9 @@ def test_equal_radius_preserves_order_and_repeated_sites():
     expected = np.array([-4, 2, 14, 8])
 
     for order in ([0, 1, 2, 3], [3, 2, 1, 0], [1, 1, 3, 0]):
-        result = evaluate_model(field, lat[order] * u.deg, -106 * u.deg, RADIUS)
+        result = evaluate_model(
+            field, lat[order] * u.deg, -106 * u.deg, RADIUS
+        ).harmonics
         gravity = -result.field.outward.m_as(u.uGal)
 
         # Allow round-off in the normalised Legendre functions and unit conversion.
@@ -64,7 +66,9 @@ def test_synthesis_matches_scalar_evaluations(lat, lon, height):
     shape = coords[0].shape
 
     def values(phi, lam, r):
-        result = evaluate_model(field, phi * u.deg, lam * u.deg, r * u.m, block_size=2)
+        result = evaluate_model(
+            field, phi * u.deg, lam * u.deg, r * u.m, block_size=2
+        ).harmonics
         return np.stack(
             [
                 item.magnitude
@@ -87,8 +91,8 @@ def test_synthesis_matches_scalar_evaluations(lat, lon, height):
 def test_radius_in_kilometres():
     field = model()
     sites = ([25, 45] * u.deg, [5, 15] * u.deg)
-    km = evaluate_model(field, *sites, RADIUS.to(u.km))
-    metres = evaluate_model(field, *sites, RADIUS)
+    km = evaluate_model(field, *sites, RADIUS.to(u.km)).harmonics
+    metres = evaluate_model(field, *sites, RADIUS).harmonics
     np.testing.assert_allclose(
         km.field.potential.magnitude, metres.field.potential.magnitude, rtol=5e-15
     )

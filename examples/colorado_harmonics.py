@@ -54,7 +54,7 @@ def _coordinates(survey, indices):
 
 
 def _series(model, sites):
-    result = evaluate_model(model, *sites)
+    result = evaluate_model(model, *sites).harmonics
     return {
         "model": model.name,
         "sha256": model.source.sha256,

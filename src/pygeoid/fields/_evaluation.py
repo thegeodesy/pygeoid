@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from thegeodesy import u
 from thegeodesy.conventions import tide_system
-from thegeodesy.gravity import GRS80, HarmonicField, harmonic_field, spherical_frame
+from thegeodesy.gravity import GRS80, HarmonicEvaluation, evaluate_harmonics
 from thegeodesy.metrology import magnitude_in
 from thegeodesy.numerics import Harmonics, harmonic_index
 
@@ -14,40 +14,16 @@ from ._model import GravityModel
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ModelEvaluation:
-    """Potential and acceleration at the supplied geocentric coordinates.
+    """Retain a published model and its nominal harmonic evaluation.
 
-    The returned ``field`` has potential in m²/s² and outward radial,
-    north and east acceleration in m/s². Its magnitude includes rotation
-    only when ``omega`` was given. The model preserves the degree limits
-    and input conventions. The evaluation is nominal.
+    The model identifies the source, degree range and physical conventions.
+    The shared harmonic result gives coordinates, potential (m²/s²),
+    spherical and Cartesian acceleration (m/s²) and angular derivatives
+    (m²/s² per radian). Rotation is included only when requested.
     """
 
     model: GravityModel
-    latitude: u.Quantity
-    longitude: u.Quantity
-    radius: u.Quantity
-    omega: u.Quantity | None
-    field: HarmonicField
-
-    @property
-    def cartesian(self):
-        """Body-fixed acceleration in m/s² with x, y, z on the last axis."""
-        frame = spherical_frame(self.latitude, self.longitude)
-        unit = u.m / u.s**2
-        local = np.stack([v.m_as(unit) for v in self.field[1:]], axis=-1)
-        return np.einsum("...ji,...j->...i", frame, local) * unit
-
-    @property
-    def latitude_derivative(self):
-        """Potential derivative along the supplied meridian in m²/s² per radian."""
-        return self.radius * self.field.north / u.rad
-
-    @property
-    def longitude_derivative(self):
-        """Potential derivative in m²/s² per radian, zero on the rotation axis."""
-        phi = self.latitude.m_as(u.rad)
-        c = np.where(abs(phi) == np.pi / 2, 0.0, np.cos(phi))
-        return self.radius * self.field.east * c / u.rad
+    harmonics: HarmonicEvaluation
 
 
 def _coordinate(value, unit):
@@ -79,9 +55,10 @@ def evaluate_model(model, latitude, longitude, radius, *, omega=None, block_size
     Returns
     -------
     ModelEvaluation
-        Field and coordinates in broadcast order. Evaluation uses the
-        finite exterior series at each supplied radius, including below
-        the expansion radius. This continuation can amplify errors.
+        Selected model and its ``harmonics`` result in broadcast order.
+        Evaluation uses the finite exterior series at each supplied
+        radius, including below the expansion radius. This continuation
+        can amplify errors.
         No tide, reference-field or error conversion is performed.
 
     Examples
@@ -93,26 +70,22 @@ def evaluate_model(model, latitude, longitude, radius, *, omega=None, block_size
     ...     gm=4.096e14*u.m**3/u.s**2, radius=6400*u.km,
     ...     coefficients=Harmonics([1], [0]))
     >>> result = evaluate_model(model, 0*u.deg, 0*u.deg, 6400*u.km)
-    >>> float(result.field.outward.m_as(u.m/u.s**2))
+    >>> float(result.harmonics.field.outward.m_as(u.m/u.s**2))
     -10.0
     """
     if not isinstance(model, GravityModel):
         raise TypeError("Expected GravityModel")
-    phi, lam, r = np.broadcast_arrays(
-        _coordinate(latitude, u.rad),
-        _coordinate(longitude, u.rad),
-        _coordinate(radius, u.m),
-    )
-    angles = (phi * u.rad, lam * u.rad, r * u.m)
-    value = harmonic_field(
+    harmonics = evaluate_harmonics(
         model.coefficients,
-        *angles,
+        latitude,
+        longitude,
+        radius,
         gm=model.gm,
         reference_radius=model.radius,
         omega=omega,
         block_size=block_size,
     )
-    return ModelEvaluation(model, *angles, omega, value)
+    return ModelEvaluation(model, harmonics)
 
 
 def convert_tide(model, target, *, amplitude, k20=0.30190):

@@ -59,7 +59,7 @@ def test_sectoral_signed_functionals():
         (result.north_deflection, u.rad, xi),
         (result.east_deflection, u.rad, eta),
         (
-            result.total.field.magnitude,
+            result.total.harmonics.field.magnitude,
             u.m / u.s**2,
             np.hypot(g + 3 * t / r, g * np.hypot(xi, eta)),
         ),
@@ -100,7 +100,7 @@ def test_egm96_axis_from_zonal_and_order_one_sums(egm96, degree):
     r = np.array([[a], [a + 250_000]])
     result = evaluate_model(
         model, [90, -90] * u.deg, [29, 245] * u.deg, r.ravel() * u.m
-    )
+    ).harmonics
     n = np.arange(degree + 1)
     # P_n(±1)=(±1)^n, P'_n(±1)=(±1)^(n+1) n(n+1)/2.
     zonal = gm / r * (sign * a / r) ** n * np.sqrt(2 * n + 1)
