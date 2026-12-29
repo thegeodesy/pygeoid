@@ -104,6 +104,29 @@ def test_no_local_covariance_at_a_huber_cutoff():
         fit(training, huber_groups={k: k for k in "ABC"}, cutoff=1)
 
 
+def test_small_cross_group_covariance_after_independent_calibrations():
+    # The two 1 µGal calibrations contribute no cross-covariance. The
+    # common zero and independent readings each add 2⁻⁴⁸ µGal² per site,
+    # leaving a correlation of 1/2 once the calibrations are removed.
+    sigma = 2.0**-24
+    calibration = Quantity([0, 0] * u.uGal, uncertainty=1)
+    zero = Quantity(0 * u.uGal, uncertainty=sigma)
+    readings = Quantity([-4, 20] * u.uGal, uncertainty=sigma)
+    gravity = block(
+        {"E": site("E", 0), "N": site("N", 90)}, readings + calibration + zero
+    )
+    groups = {"E": "E", "N": "N"}
+
+    with pytest.raises(ValueError, match="Cross-group"):
+        fit(gravity, huber_groups=groups, shared_sources=tuple(calibration.responses))
+
+    # Declaring the zero leaves independent errors. Two sites determine
+    # both modes exactly, so neither reading is downweighted.
+    sources = (*calibration.responses, *zero.responses)
+    result = fit(gravity, huber_groups=groups, shared_sources=sources)
+    assert result.huber.weights.tolist() == [1, 1]
+
+
 def test_shared_disturbance_crosses_observables_and_positions():
     # Scaled readings in µGal. A correlated fault affects the north pair
     # (D, W), with an additional Gaussian calibration shared by all rows.
