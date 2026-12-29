@@ -97,7 +97,9 @@ def gravity_profile(
 
     Examples
     --------
-    >>> from thegeodesy.geometry import Ellipsoid
+    >>> from pygeoid import u
+    >>> from pygeoid.models import GravityModel, gravity_profile
+    >>> from thegeodesy.geometry import Ellipsoid, GeodesicPath
     >>> from thegeodesy.numerics import Harmonics
     >>> from thegeodesy.referencing import Epoch
     >>> surface=Ellipsoid("s","Earth",6400*u.km,0)
