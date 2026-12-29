@@ -90,46 +90,83 @@ def iag_atm_corr_sph(
     density_function: Callable[[u.Quantity], u.Quantity],
     height: u.m,
     height_max: u.m,
-    samples=1e4,
+    samples=10_000,
 ) -> u.mGal:
-    r"""Return atmospheric correction to the gravity anomalies by IAG approach.
-
-    This function numerically integrates samples from density function by
-    trapezoidal rule. The spherical layering of the atmosphere is considered.
-
-    The IAG approach is:
-
-    .. math::
-
-        g_{atm} = \frac{G M(r)}{r^2}
-
-    .. math::
-
-        M(r) = 4\pi \int_r^\infty \rho(r) r^2 dr
+    r"""Return the spherical atmospheric correction to add to a gravity anomaly.
 
     Parameters
     ----------
     density_function : callable
-        The `density_funtion` is called for all height samples to calculate
-        density of the atmosphere.
+        Receives all sample heights as a one-dimensional length quantity
+        and returns the corresponding densities in kg/m³ or equivalent units.
     height : ~pygeoid.conventions.units.Quantity
-        Height above sea level.
+        Scalar station height above sea level, in metres or equivalent units.
     height_max : ~pygeoid.conventions.units.Quantity
-        Maximum height of the atmosphere layer above sea level.
-    samples : float
-        Number of samples for integration. Default is 1e4.
+        Scalar height of the top of the model atmosphere above sea level,
+        in metres or equivalent units. Use a height at or above the station.
+    samples : int, optional
+        Number of equally spaced heights including both endpoints.
+        Use at least two. The default is 10,000.
 
+    Returns
+    -------
     ~pygeoid.conventions.units.Quantity
-        Atmospheric correction.
+        Scalar correction in mGal, positive for a positive mass above the station.
 
+    Raises
+    ------
+    ~astropy.units.UnitConversionError
+        If the returned densities have incompatible units.
+
+    Notes
+    -----
+    The normal field includes the whole atmosphere inside the reference
+    sphere. In a spherically layered atmosphere only mass below the station
+    contributes to its inward attraction. The IAG correction accounts for
+    the difference [1]_.
+
+    PyGeoid uses a sea-level radius :math:`R = 6378\,\mathrm{km}`.
+    A layer at height :math:`z` has mass
+    :math:`\mathrm{d}M = 4\pi (R+z)^2 \rho(z)\,\mathrm{d}z`.
+    Integrating above the station at height :math:`h` and evaluating the
+    correction at the station radius gives
+
+    .. math::
+
+        \delta g_\mathrm{atm} = \frac{4\pi G}{(R+h)^2}
+        \int_h^{h_\mathrm{max}} \rho(z)(R+z)^2\,\mathrm{d}z .
+
+    Here :math:`G` is the gravitational constant. The trapezoidal rule
+    uses the supplied density profile up to ``height_max`` and omits all
+    mass above that height.
+
+    References
+    ----------
+    .. [1] Trojanowicz, M., Kasprzak, M. and Jaworska, K. (2024).
+       Determination of the Topography-Bounded Atmospheric Gravity Correction
+       for the Area of Poland. Artificial Satellites, 59(2), equations (2)–(4)
+       and (15). https://doi.org/10.2478/arsa-2024-0005
+
+    Examples
+    --------
+    Use a synthetic layer of uniform density from sea level to 10 km.
+
+    >>> import numpy as np
+    >>> from pygeoid.conventions import units as u
+    >>> from pygeoid.earth.gravity.reduction.atmosphere import iag_atm_corr_sph
+    >>> def uniform(heights):
+    ...     return np.ones(heights.shape) * u.kg / u.m**3
+    >>> correction = iag_atm_corr_sph(uniform, 0 * u.m, 10 * u.km)
+    >>> print(f"{correction:.6f}")
+    0.840033 mGal
     """
-    Rearth = 6378e3 * u.m
-    r2 = (Rearth + height) ** 2
-    hinf = np.linspace(height, height_max, samples)
-    density = density_function(hinf) * r2
-    M = 4 * np.pi * trapz(density.to("kg / m").value, hinf.to("m").value) * u.kg
-    gc = G * M / r2
-    return gc
+    reference_radius = 6_378_000 * u.m
+    heights = np.linspace(height, height_max, samples)
+    layer_radii = reference_radius + heights
+    integrand = density_function(heights) * layer_radii**2
+    mass = 4 * np.pi * trapz(integrand.to_value(u.kg / u.m), heights.to_value(u.m))
+
+    return G * (mass * u.kg) / (reference_radius + height) ** 2
 
 
 @u.quantity_input
