@@ -44,6 +44,38 @@ def test_two_error_kinds_and_order(example):
     np.testing.assert_array_equal(model.errors["formal"].cosine, [0, 8, 5])
 
 
+def test_shuffled_terms_with_omitted_degree_and_explicit_zero(tmp_path):
+    path = tmp_path / "shuffled.gfc"
+    path.write_text(
+        """modelname Shuffled
+product_type gravity_field
+earth_gravity_constant 3.986e14
+radius 6378137
+max_degree 2
+errors calibrated_and_formal
+end_of_head
+gfc 2 2 22 -22 122 222 322 422
+gfc 0 0 1 0 100 0 300 0
+gfc 2 1 0 0 121 221 321 421
+gfc 2 0 20 0 120 220 320 420
+"""
+    )
+
+    model = read_icgem(path, zero_degrees=(1,))
+
+    # Packed order is 00, 10, 11, 20, 21, 22. The reported zero at 21 has errors.
+    calibrated = model.errors["calibrated"]
+    formal = model.errors["formal"]
+    np.testing.assert_array_equal(model.coefficients.cosine, [1, 0, 0, 20, 0, 22])
+    np.testing.assert_array_equal(model.coefficients.sine, [0, 0, 0, 0, 0, -22])
+    np.testing.assert_array_equal(calibrated.cosine, [100, 0, 0, 120, 121, 122])
+    np.testing.assert_array_equal(calibrated.sine, [0, 0, 0, 0, 221, 222])
+    np.testing.assert_array_equal(formal.cosine, [300, 0, 0, 320, 321, 322])
+    np.testing.assert_array_equal(formal.sine, [0, 0, 0, 0, 421, 422])
+    assert "Inactive calibrated sigma S(2,0) = 220" in model.source.notes
+    assert "Inactive formal sigma S(2,0) = 420" in model.source.notes
+
+
 def test_archive_member(tmp_path):
     path = tmp_path / "input.zip"
     with ZipFile(path, "w") as archive:
@@ -85,6 +117,7 @@ def test_egm96(tmp_path):
     [
         ("gfc 1 0", "gfct 1 0"),
         ("gfc 1 0", "gfc 1 1"),
+        ("gfc 1 0", "gfc 2 0"),
         ("2e-6", "nan"),
         ("2e-6", "1D-400"),
         ("4e-3 0", "4e-3 2"),
