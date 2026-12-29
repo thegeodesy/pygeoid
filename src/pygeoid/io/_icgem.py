@@ -8,7 +8,7 @@ from zipfile import ZipFile, is_zipfile
 
 import numpy as np
 from thegeodesy import u
-from thegeodesy.numerics import Harmonics, harmonic_size
+from thegeodesy.numerics import Harmonics, harmonic_index, harmonic_size
 
 from pygeoid.models import GravityModel, ModelSource
 
@@ -115,10 +115,11 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
     names = _ERRORS[h["errors"]]
     width = 2 * (len(names) + 1)
     size = harmonic_size(degree)
+    degree_starts = [harmonic_index(n, 0) for n in range(degree + 1)]
     data = np.zeros((width, size))
     seen = np.zeros(size, dtype=bool)
     for k in excluded:
-        seen[harmonic_size(k - 1) : harmonic_size(k)] = True
+        seen[degree_starts[k] : harmonic_size(k)] = True
 
     unused = []
     for row in lines:
@@ -134,7 +135,7 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
         n, m = _integer(row[1]), _integer(row[2])
         if m > n or n > degree or n in excluded:
             raise ValueError(f"Invalid or excluded ICGEM term ({n}, {m})")
-        index = n * (n + 1) // 2 + m
+        index = degree_starts[n] + m
         if seen[index]:
             raise ValueError(f"Duplicate coefficient ({n}, {m})")
         data[:, index] = [_number(t) for t in row[3 : 3 + width]]
