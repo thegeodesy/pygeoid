@@ -9,11 +9,11 @@ from pygeoid.conventions.constants import de440, g0, iers2010
 
 
 def _zonal(lat, declination):
-    return 3 * (1 / 3 - np.sin(2 * declination) ** 2) * (1 / 3 - np.sin(lat) ** 2)
+    return 3 * (1 / 3 - np.sin(declination) ** 2) * (1 / 3 - np.sin(lat) ** 2)
 
 
 def _zonal_dlat(lat, declination):
-    return 3 * (1 / 3 - np.sin(2 * declination) ** 2) * (-np.sin(2 * lat))
+    return 3 * (1 / 3 - np.sin(declination) ** 2) * (-np.sin(2 * lat))
 
 
 def _tesseral(lat, declination, hour_angle):
@@ -97,35 +97,20 @@ _body_gm = {
 
 
 class LaplaceTidalEquation:
-    """Class for Laplace's tidal representation.
+    r"""Evaluate the degree-two tide and its effects using Laplace's representation.
 
-    This class is a realision of the Laplace's tidal representaion for the
-    second-degree tidal potential:
+    The full tide includes the permanent contribution. Subtracting the
+    modelled effect also removes this contribution. Account for it separately
+    when working in the mean or zero tide system.
 
-        W_2 = D (Z + T + S),
-
-    where D is called Doodson's constant and Z, T and S are zonal, tesseral and
-    sectorial  parts of the tidal potential respectively.
-    This representation is often applied
-    for practical calculations of the total tidal potential and its derivatives,
-    instead of more advanced and complicated harmonic decomposition.
-
-    If some tidal effect calculated from this class with all parts included
-    (by default) and fot the elastic Earth is applied as a correction
-    (effect taken with the negative sign), then the corrected value will be
-    in the conventional
-    tide free system, because a permanent part of the tide will also be removed.
-    If mean or zero tide systems are desired, then permanent part
-    of the tide should be restored in some way.
-
-    Attributes
+    Parameters
     ----------
     bodies : list, optional
         List of solar system bodies, the total tide from which will be taken
         into account. By default, only the tides from the Moon and the Sun
         is accounted since they are the largest.
     parts : list, optional
-        Which parts of Laplace's tidal eqution are involved. There are 'zonal',
+        Which parts of Laplace's tidal equation are involved. There are 'zonal',
         'tesseral' and 'sectorial' parts. By default, all parts are included.
     love : dict, optional
         Approximate Love numbers for elastic deformation calculations. This
@@ -146,6 +131,41 @@ class LaplaceTidalEquation:
 
     Notes
     -----
+    For a body with gravitational parameter :math:`GM` (m³/s²) at geocentric
+    distance :math:`d` and a station at radius :math:`r < d` (both in metres),
+    the degree-two part of the Newtonian potential is
+
+    .. math::
+
+        V_2 = \frac{GM r^2}{d^3} P_2(\cos\psi), \qquad
+        P_2(x) = (3x^2 - 1)/2.
+
+    The cosine of the angular separation :math:`\psi` is the dot product
+    of the unit vectors in equation (7.5) of [1]_. With station and body
+    geocentric latitudes :math:`\phi,\delta` in ITRS and east longitude difference
+    :math:`H` (station minus body),
+    :math:`\cos\psi = \sin\phi\sin\delta + \cos\phi\cos\delta\cos H`.
+    Expanding the square gives a zonal term independent of :math:`H`, a
+    tesseral term in :math:`\cos H` and a sectorial term in :math:`\cos 2H`.
+    The zonal term is :math:`(GM r^2/d^3) P_2(\sin\phi) P_2(\sin\delta)`.
+    All three terms use Doodson's common factor :math:`3GM r^2/(4d^3)`.
+
+    This approximation uses a single potential Love number :math:`k_2`
+    for all three orders. The default is the elastic zonal value in
+    Table 6.3 of [1]_. The surface potential induced by deformation is
+    :math:`k_2 V_2` under this simplification of equation (6.6).
+
+    References
+    ----------
+    .. [1] Petit, G. and Luzum, B. (eds.) (2010). IERS Conventions (2010).
+           IERS Technical Note 36, equations (6.6) and (7.5), Table 6.3.
+           https://www.iers.org/iers/en/publications/technicalnotes/tn36
+
+    - Melchior, P. (1983), The Tides of the Planet Earth.
+      2nd edition, Pergamon Press.
+
+    Examples
+    --------
     Check that Astropy's built-in ephemeris covers the two default
     tide-generating bodies, the Moon and the Sun.
 
@@ -154,11 +174,6 @@ class LaplaceTidalEquation:
     ...     bodies = solar_system_ephemeris.bodies
     >>> "moon" in bodies and "sun" in bodies
     True
-
-    References
-    ----------
-    - Melchior, P. (1983), The Tides of the Planet Earth.
-      2nd edition, Pergamon Press.
 
     """
 
@@ -256,7 +271,7 @@ class LaplaceTidalEquation:
 
     @u.quantity_input
     def potential(self, time: Time, lat: u.deg, lon: u.deg, r: u.m) -> u.m**2 / u.s**2:
-        """Return tidal potential.
+        """Return the direct degree-two tidal potential.
 
         Parameters
         ----------
@@ -272,7 +287,7 @@ class LaplaceTidalEquation:
         Returns
         -------
         potential : ~pygeoid.conventions.units.Quantity
-            Tidal potential.
+            Sum of the selected tidal terms in m²/s².
 
         """
         return self._functional(
@@ -299,7 +314,7 @@ class LaplaceTidalEquation:
         Returns
         -------
         potential_dlat : ~pygeoid.conventions.units.Quantity
-            Tidal potential latitude derivative.
+            Northward derivative per radian, expressed in m²/s².
 
         """
         return self._functional(
@@ -326,7 +341,7 @@ class LaplaceTidalEquation:
         Returns
         -------
         potential_dlon : ~pygeoid.conventions.units.Quantity
-            Tidal potential longitude derivative.
+            Eastward derivative per radian, expressed in m²/s².
 
         """
         return self._functional(
@@ -353,7 +368,7 @@ class LaplaceTidalEquation:
         Returns
         -------
         potential_dr : ~pygeoid.conventions.units.Quantity
-            Tidal potential radial derivative.
+            Outward radial derivative in m/s².
 
         """
         return self._functional(
@@ -362,7 +377,7 @@ class LaplaceTidalEquation:
 
     @u.quantity_input
     def gradient(self, time: Time, lat: u.deg, lon: u.deg, r: u.m) -> u.m / u.s**2:
-        """Return tidal potential gradient (tidal acceleration).
+        """Return the magnitude of the direct tidal acceleration.
 
         Parameters
         ----------
@@ -378,7 +393,10 @@ class LaplaceTidalEquation:
         Returns
         -------
         grad : ~pygeoid.conventions.units.Quantity
-            Tidal potential radial derivative.
+            Euclidean norm of the radial, north and east components in m/s².
+            The north and east components are the angular derivatives per
+            radian divided by the station radius and the radius of the
+            parallel, respectively.
 
         """
         r_part = self.potential_r_derivative(time=time, lat=lat, lon=lon, r=r)
@@ -388,7 +406,7 @@ class LaplaceTidalEquation:
         lon_part = (
             1
             / (r * np.cos(lat))
-            * self.potential_lat_derivative(time=time, lat=lat, lon=lon, r=r)
+            * self.potential_lon_derivative(time=time, lat=lat, lon=lon, r=r)
         )
 
         return np.sqrt(r_part**2 + lat_part**2 + lon_part**2)
@@ -429,12 +447,9 @@ class LaplaceTidalEquation:
 
         Returns
         -------
-        u_lat : ~pygeoid.conventions.units.Quantity
-            Deformation in the north-south direction.
-        u_lon : ~pygeoid.conventions.units.Quantity
-            Deformation in the east-west direction.
-        u_r : ~pygeoid.conventions.units.Quantity
-            Deformation in the radial direction.
+        displacement : ~pygeoid.conventions.units.Quantity
+            Displacements in metres along the north, east and outward radial
+            axes, in that order along the first dimension.
 
         """
         if elastic:
@@ -456,13 +471,7 @@ class LaplaceTidalEquation:
     def deformation_potential(
         self, time: Time, lat: u.deg, lon: u.deg, r: u.m
     ) -> u.m**2 / u.s**2:
-        """Return deformation tidal potential.
-
-        An incremental (deforamtion) potential is produced by
-        the re-distribution of masses which is factorized by a number, the
-        second Love number k, on the earth's surface.
-
-        This is also called the indirect effect.
+        """Return the surface potential induced by tidal deformation.
 
         Parameters
         ----------
@@ -478,10 +487,11 @@ class LaplaceTidalEquation:
         Returns
         -------
         delta_potential : ~pygeoid.conventions.units.Quantity
-            Deformation potential.
+            Indirect effect :math:`k_2 V_2` in m²/s², where :math:`V_2` is the
+            direct tidal potential and :math:`k_2` is the potential Love number.
 
         """
-        potential = self.potential_lat_derivative(time, lat, lon, r)
+        potential = self.potential(time, lat, lon, r)
 
         return potential * self.love["k"]
 
@@ -509,7 +519,7 @@ class LaplaceTidalEquation:
         Returns
         -------
         delta_g : ~pygeoid.conventions.units.Quantity
-            Tidal gravity variation.
+            Change in inward gravity in m/s², positive towards the geocentre.
 
         """
         radial_derivative = self.potential_r_derivative(
@@ -545,20 +555,20 @@ class LaplaceTidalEquation:
         r   : ~pygeoid.conventions.units.Quantity
             Geocentric radius (radial distance).
         azimuth : ~pygeoid.conventions.units.Quantity, optional
-            If given then tilt will be returned in that direction.
-            If None then full tilt angle will be returned.
-            Default is None.
-        elastic : bool, optional
-            If True then the Earth is elastic (deformable)
-            and tilt is multiplied by the combination of Love
-            numbers (h - (1 + k)).
+            Direction clockwise from north. The default is None.
         gravity : ~pygeoid.conventions.units.Quantity, optional
             Mean global gravity of the Earth.
+        elastic : bool, optional
+            If True (default), multiply the rigid tilt by the negative of the
+            configured diminishing factor.
 
         Returns
         -------
         tilt : ~pygeoid.conventions.units.Quantity
-            Tidal tilt.
+            Small angle in radians as a dimensionless quantity. The rigid
+            tilt is the negative directional derivative of the potential
+            divided by gravity. Without an azimuth the rigid tilt is the
+            horizontal gradient magnitude divided by gravity.
 
         """
         xi = -self.potential_lat_derivative(time=time, lat=lat, lon=lon, r=r)
@@ -604,7 +614,7 @@ class LaplaceTidalEquation:
         Returns
         -------
         delta_geoid : ~pygeoid.conventions.units.Quantity
-            Geoidal height tidal variation.
+            Change in geoidal height :math:`(1 + k_2) V_2 / g` in metres.
 
         """
         potential = self.potential(time, lat, lon, r)
@@ -637,7 +647,8 @@ class LaplaceTidalEquation:
         Returns
         -------
         delta_h : ~pygeoid.conventions.units.Quantity
-            Physical heights tidal variation.
+            Change in physical height in metres, equal to the negative of
+            the diminishing factor times :math:`V_2 / g`.
 
         """
         potential = self.potential(time, lat, lon, r)
@@ -668,7 +679,7 @@ class LaplaceTidalEquation:
         r   : ~pygeoid.conventions.units.Quantity
             Geocentric radius (radial distance).
         azimuth : ~pygeoid.conventions.units.Quantity
-            Azimuth of the levelling line.
+            Azimuth of the levelling line clockwise from north.
         length : ~pygeoid.conventions.units.Quantity
             Length of the levelling line.
         gravity : ~pygeoid.conventions.units.Quantity, optional
@@ -677,7 +688,8 @@ class LaplaceTidalEquation:
         Returns
         -------
         delta_h : ~pygeoid.conventions.units.Quantity
-            Physical heights difference tidal variation.
+            Change in the end height minus the start height in metres,
+            assuming constant elastic tilt along the line.
 
         """
         tilt = self.tilt(
