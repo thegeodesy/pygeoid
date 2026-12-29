@@ -1,9 +1,21 @@
 """IERS Conventions (2010) numerical standards.
 
-These constants reproduce the **updated** values from IERS Conventions 2010
-v1.3.0.
-See the IERS Conventions Center:
-https://iers-conventions.obspm.fr/
+These constants follow working version 1.3.0 of the IERS Conventions (2010).
+The TCG and TT values of Earth's gravitational parameter describe the
+same estimate. Section 1.2 rounds the TT value after scaling. Its
+uncertainty uses the full defining rate factor.
+
+The November 2017 update to `Table 1.1
+<https://iers-conventions.obspm.fr/conventions/content/chapter1/icc1.pdf#page=4>`_
+gives the geoid potential ``W0`` as 62 636 853.4 m²/s². The uncertainty
+of 0.02 m²/s² is the formal error of the estimate for epoch 2010.0
+(`Sánchez et al. 2016 <https://doi.org/10.1007/s00190-016-0913-x>`_,
+equation 23). The table retains the earlier scale factor ``R0``.
+`IAG 2015 Resolution No. 1 <https://office.iag-aig.org/doc/5d7b8fd9d31dc.pdf>`_
+fixes the same numerical potential as the IHRS reference level and
+specifies the mean tide system for IHRS data and parameters.
+``W0_IHRF`` remains an alias of ``W0`` for compatibility. Its uncertainty
+describes the estimate only. The conventional reference is fixed.
 """
 
 import numpy as _np
@@ -146,7 +158,8 @@ GM_earth_tcg = IERS2010(
     name="Geocentric gravitational constant (TCG-compatible)",
     value=3.986004418e14,
     unit="m**3 / s**2",
-    uncertainty=8e15,
+    uncertainty=8e5,
+    reference="IERS Conventions (2010) v1.3.0, Table 1.1 (Ries et al., 1992)",
     system="si",
 )
 
@@ -155,7 +168,8 @@ GM_earth_tt = IERS2010(
     name="Geocentric gravitational constant (TT-compatible)",
     value=3.986004415e14,
     unit="m**3 / s**2",
-    uncertainty=8e15,
+    uncertainty=GM_earth_tcg.uncertainty * (1 - float(L_G.value)),
+    reference=GM_earth_tcg.reference,
     system="si",
 )
 
@@ -191,19 +205,18 @@ ge = IERS2010(
     name="Mean equatorial gravity (TCG-compatible, zero tide)",
     value=9.7803278,
     unit="m / s**2",
-    uncertainty=0.00001,
+    uncertainty=1e-6,
+    reference="IERS Conventions (2010) v1.3.0, Table 1.1 (Groten, 2004)",
     system="si",
 )
 
 W0 = IERS2010(
     abbrev="W0",
-    name=(
-        "Potential of the geoid (TCG-compatible, zero tide; same as the IHRF "
-        "conventional W0 value from IAG 2015 Resolution No. 1)"
-    ),
+    name="Estimated potential of the geoid",
     value=62636853.4,
     unit="m**2 / s**2",
     uncertainty=0.02,
+    reference="IERS Conventions (2010) v1.3.0, Table 1.1 (IAG 2015 Resolution No. 1)",
     system="si",
 )
 
@@ -211,7 +224,7 @@ W0_IHRF = W0
 
 R0 = IERS2010(
     abbrev="R0",
-    name="Geopotential scale factor GM_earth / W0 (TCG-compatible)",
+    name="Tabulated geopotential scale factor (TCG-compatible)",
     value=6363672.6,
     unit="m",
     uncertainty=0.1,
@@ -266,7 +279,12 @@ L_C = IERS2010(
 
 
 def tcg_to_tt(x):
-    """Convert TCG-compatible value to TT-compatible value."""
+    """Scale a TCG-compatible quantity by the defining rate 1 − L_G.
+
+    Use this relation for quantities such as the geocentric gravitational
+    parameter (IERS Conventions 2010, section 1.2). Converting an epoch
+    requires the elapsed time from the common reference epoch.
+    """
     return x * (1 - L_G)
 
 
