@@ -1,10 +1,12 @@
 """Laplace's tidal representation."""
 
 from functools import wraps
+from threading import RLock
 
 import numpy as np
 from astropy.coordinates import ITRS, get_body, solar_system_ephemeris
 from astropy.time import Time
+from astropy.utils import data, iers
 from astropy.utils.masked import Masked
 from thegeodesy import u as shared
 from thegeodesy.earth import tide_response
@@ -12,6 +14,10 @@ from thegeodesy.gravity import TidalField, degree_two_tide, spherical_frame
 
 from pygeoid.conventions import units as u
 from pygeoid.conventions.constants import de440, g0, iers2010
+
+# Astropy's temporary download settings are process-wide. Overlapping
+# lookups must not restore one another's settings out of order.
+_lookup_lock = RLock()
 
 _body_gm = {
     "moon": de440.GM_moon,
@@ -99,9 +105,11 @@ class LaplaceTidalEquation:
     Station coordinates are geocentric latitude, east longitude and radius.
     Longitude fixes the local meridian at either pole. Station and epoch
     arrays broadcast, with matching dimensions paired. Derivatives hold
-    the body vectors and station axes fixed. The calculation uses Astropy's
-    apparent ITRS vectors at the supplied epochs. Masked and NaN coordinates
-    propagate to the corresponding output samples.
+    the body vectors and station axes fixed. This compatibility interface
+    uses the apparent positions from `astropy.coordinates.get_body`, including
+    light travel time to the observer, transformed to ITRS. For simultaneous
+    geometric positions use `pygeoid.reductions.tide_reduction`. Masked and
+    NaN coordinates propagate to the corresponding output samples.
 
     The full tide includes the permanent contribution. Subtracting the
     modelled effect also removes this contribution. Account for it separately
@@ -123,9 +131,19 @@ class LaplaceTidalEquation:
     diminishing_factor : float, optional
         Use 0.6947 by default or pass None to derive 1 + k − h.
     ephemeris : str, optional
-        Ephemeris to use. If not given, use the one set with
-        ``astropy.coordinates.solar_system_ephemeris.set`` (which is
-        set to 'builtin' by default).
+        Use the current Astropy selection (initially 'builtin'). If given,
+        the name must match `astropy.coordinates.solar_system_ephemeris`
+        at evaluation. Astropy also uses that selection to transform the
+        positions. Select any local JPL kernel in the caller's Astropy
+        context. PyGeoid leaves the selection unchanged and temporarily
+        disables process-wide Astropy downloads during each lookup.
+        For replay, also use the original Earth orientation table.
+
+    Raises
+    ------
+    ValueError
+        If the bodies, parts or Love numbers are invalid, or the requested
+        ephemeris differs from the Astropy selection during evaluation.
 
     Notes
     -----
@@ -166,12 +184,10 @@ class LaplaceTidalEquation:
     --------
     >>> from astropy import units as u
     >>> from astropy.time import Time
-    >>> from astropy.utils import iers
     >>> from pygeoid.earth.tides.laplace import LaplaceTidalEquation
     >>> station = (Time("2017-06-10", scale="tt"), 45*u.deg, 0*u.deg, 6371*u.km)
-    >>> with iers.conf.set_temp("auto_download", False):
-    ...     tide = LaplaceTidalEquation(ephemeris="builtin")
-    ...     tide.displacement(*station).shape
+    >>> tide = LaplaceTidalEquation(ephemeris="builtin")
+    >>> tide.displacement(*station).shape
     (3,)
 
     """
@@ -188,7 +204,6 @@ class LaplaceTidalEquation:
 
         self.bodies = [body.lower() for body in bodies]
 
-        solar_system_ephemeris.set(ephemeris)
         self.ephemeris = ephemeris
 
         for body in self.bodies:
@@ -198,9 +213,7 @@ class LaplaceTidalEquation:
                 raise ValueError(
                     f"Do not include '{body}' for calculation of the Earth tides!"
                 )
-            if body.lower() not in solar_system_ephemeris.bodies:
-                raise ValueError(f"There is no ephemeris for {body}!")
-            if body.lower() not in _body_gm:
+            if body not in _body_gm:
                 raise ValueError(f"There is no GM for {body}!")
 
         for part in parts:
@@ -226,11 +239,24 @@ class LaplaceTidalEquation:
         self.bodies_gm = self._get_bodies_gm()
 
     def _get_bodies(self, time):
-        """Get position of the solar system bodies from Astropy."""
-        return [
-            get_body(body, time, ephemeris=self.ephemeris).transform_to(ITRS)
-            for body in self.bodies
-        ]
+        """Return apparent ITRS positions using locally available data."""
+        with (
+            _lookup_lock,
+            iers.conf.set_temp("auto_download", False),
+            data.conf.set_temp("allow_internet", False),
+        ):
+            if (
+                self.ephemeris is not None
+                and self.ephemeris != solar_system_ephemeris.get()
+            ):
+                raise ValueError(
+                    "Select the same ephemeris in astropy.coordinates."
+                    "solar_system_ephemeris for body and frame calculations"
+                )
+            return [
+                get_body(body, time, ephemeris=self.ephemeris).transform_to(ITRS)
+                for body in self.bodies
+            ]
 
     def _get_bodies_gm(self):
         """Get GM of the solar system bodies."""
