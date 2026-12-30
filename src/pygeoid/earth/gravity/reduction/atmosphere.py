@@ -1,7 +1,7 @@
 """Calculate atmospheric correction for the gravity anomalies."""
 
-import os
 from collections.abc import Callable
+from importlib.resources import files
 
 import numpy as np
 from scipy.interpolate import interp1d
@@ -200,12 +200,11 @@ def grs80_atm_corr_interp(height: u.m, kind: str = "linear") -> u.mGal:
       Bulletin Geodesique, 54(3), 395-405.
 
     """
-    fname = os.path.join(
-        os.path.dirname(__file__), "data/IAG_atmosphere_correction_table.txt"
+    table = files("pygeoid.reductions").joinpath(
+        "data", "IAG_atmosphere_correction_table.txt"
     )
-    table_heights, corr = np.loadtxt(
-        fname, unpack=True, delimiter=",", skiprows=4, dtype=float
-    )
+    with table.open("r", encoding="utf-8") as stream:
+        table_heights, corr = np.loadtxt(stream, unpack=True, delimiter=",", skiprows=4)
     interp = interp1d(
         table_heights * 1000,
         corr,
