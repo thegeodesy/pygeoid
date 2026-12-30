@@ -7,6 +7,7 @@ from os import PathLike
 import numpy as np
 from scipy.sparse import csr_matrix
 from thegeodesy import u
+from thegeodesy.analysis import verify_linear_map
 from thegeodesy.conventions import tide_system as normalise
 from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import load_record
@@ -110,7 +111,7 @@ def _network(data, seen):
     return dict.fromkeys(data["rows"], parents)
 
 
-def _network_operator(data, g):
+def _network_operator(data):
     parents = data["parents"]
     reduction = data["reduction"]
     matrix = reduction["coefficients"]
@@ -123,8 +124,8 @@ def _network_operator(data, g):
     matrix = np.asarray(matrix, dtype=float)
     centres = np.asarray(centres, dtype=float)
     if (
-        matrix.shape != (len(data["observations"].ids), len(g))
-        or centres.shape != g.shape
+        matrix.shape != (len(data["observations"].ids), len(parents.ids))
+        or centres.shape != (len(parents.ids),)
         or not np.isfinite(matrix).all()
         or not np.isfinite(centres).all()
     ):
@@ -140,7 +141,6 @@ def _network_operator(data, g):
             matrix[:, cols].sum(axis=1), 0, atol=1e-10, rtol=0
         ):
             raise ValueError("Network difference depends on an instrument zero")
-    g = g - centres
     # A unit change at a point must map to the signed incidence column,
     # including the datum point, whose fitted gravity parameter is fixed.
     points = [_label(data["evidence"][k]["point"]) for k in parents.ids]
@@ -153,7 +153,7 @@ def _network_operator(data, g):
             expected.append(int(b == point) - int(a == point))
         if not np.allclose(actual, expected, rtol=0, atol=1e-10):
             raise ValueError("Network coefficients disagree with tie direction")
-    return csr_matrix(matrix), g
+    return csr_matrix(matrix), centres * u.uGal
 
 
 def _endpoints(data):
@@ -184,54 +184,29 @@ def _endpoints(data):
 
 def _check_map(data, operator):
     """Confirm values and signed responses, including shared unknown errors."""
-    original = data["parents"].values
-    values = original.to(u.uGal)
+    values = data["parents"].values
     result = data["observations"].values.to(u.uGal)
-    g = values.nominal.magnitude
-    if data["reduction"]["kind"] == "network":
-        operator, g = _network_operator(data, g)
-        incidence, beta = _endpoints(data)
-        _linear_check(incidence, beta.nominal.magnitude, beta, result)
-        conversion = 0
-        if original.nominal.units != u.uGal:
-            # Both unit scalings and their factors round at the scale of
-            # the full reading, before removing the instrument zero.
-            conversion = (
-                4
-                * np.finfo(float).eps
-                * (abs(operator) @ abs(values.nominal.magnitude))
-            )
-        _linear_check(operator, g, values, result, incidence, beta, conversion)
-    else:
-        _linear_check(operator, g, values, result)
+    if data["reduction"]["kind"] == "occupations":
+        verify_linear_map(operator, values, result)
+        return
 
+    # Check the directed tie independently of its reduction from readings.
+    # Rounding at each fitted endpoint can survive their subtraction.
+    matrix, centres = _network_operator(data)
+    incidence, beta = _endpoints(data)
+    verify_linear_map(incidence, beta, result)
 
-def _linear_check(operator, g, values, result, incidence=None, beta=None, conversion=0):
-    # Account for rounding in the individual fitted endpoints before
-    # differencing. Their responses can be large even when the combined
-    # reading coefficient cancels to nearly zero.
-    eps = 32 * np.finfo(float).eps * max(1, operator.shape[1])
-    scale = abs(operator) @ np.abs(g) + np.abs(result.nominal.magnitude)
-    extra = {}
-    if incidence is not None:
-        scale += abs(incidence) @ abs(beta.nominal.magnitude)
-        extra = beta.responses
-    if not np.all(
-        np.abs(operator @ g - result.nominal.magnitude) <= eps * scale + conversion
+    # Use the archived unit for rounding before centring. Retain the
+    # original values when converting a low-precision display back to
+    # µGal would lose information beyond binary64 roundoff.
+    stored = values.nominal
+    if stored.units != values.original_unit and (
+        stored.units == u.uGal or np.can_cast(float, stored.dtype)
     ):
-        raise ValueError("Gravity disagrees with its reduction")
-    inputs = values.responses
-    outputs = result.responses
-    for source in inputs.keys() | outputs.keys():
-        if source not in inputs:
-            raise ValueError("Unexplained uncertainty source")
-        predicted = operator @ inputs[source]
-        difference = predicted - outputs[source] if source in outputs else predicted
-        envelope = abs(operator) @ abs(inputs[source])
-        if source in extra:
-            envelope = envelope + abs(incidence) @ abs(extra[source])
-        if (abs(difference) - eps * envelope).max() > 0:
-            raise ValueError("Inconsistent signed uncertainty response")
+        values = Quantity.from_responses(stored, values.responses)
+    verify_linear_map(
+        matrix, values, result, centres=centres, intermediates=((incidence, beta),)
+    )
 
 
 def _read(data, seen, marks, tide, basis):
@@ -290,7 +265,10 @@ def _read(data, seen, marks, tide, basis):
     block = GravityObservations(
         FieldSites(sites), obs, rows, tide, basis, observable=data["observable"]
     )
-    _check_map(data, block.operator.matrix)
+    try:
+        _check_map(data, block.operator.matrix)
+    except FloatingPointError as exc:
+        raise ValueError("Nonfinite gravity reduction") from exc
     return block
 
 
