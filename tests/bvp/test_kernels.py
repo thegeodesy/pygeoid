@@ -130,3 +130,16 @@ def test_angular_and_length_rounding():
         assert vening_meinesz_kernel(psi) == 0
     with pytest.raises(ValueError, match="origin"):
         planar_kernel(35 * u.cm, 0 * u.m, kernel="vening-meinesz", cell=[0.7, 1] * u.m)
+
+
+@pytest.mark.parametrize("kernel", ["vening-meinesz", "inverse-vening-meinesz"])
+def test_signed_source_gradient(kernel):
+    # Integer centimetres are exact in float32. Convert before rounding to metres.
+    east = u.Quantity(np.array([-7, 7], dtype=np.float32), u.cm)
+    north = u.Quantity(np.float32(240), u.mm)
+
+    xi, eta = planar_kernel(east, north, kernel=kernel)
+
+    # The 7-24-25 triangle gives r = 0.25 m. Allow a few float64 rounding steps.
+    np.testing.assert_allclose(xi.m_as(u.m**-2), [-30.72, -30.72], rtol=3e-15)
+    np.testing.assert_allclose(eta.m_as(u.m**-2), [8.96, -8.96], rtol=3e-15)

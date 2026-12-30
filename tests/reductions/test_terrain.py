@@ -42,3 +42,16 @@ def test_contact_in_mixed_units():
     for x, width in [(35 * u.cm, 0.7), (u.Quantity(np.float32(7), u.cm), 0.14)]:
         with pytest.raises(ValueError, match="origin"):
             terrain_kernel(x, 0 * u.m, cell=[width, 1] * u.m)
+
+
+def test_mixed_unit_terrain_mean():
+    east = u.Quantity(np.float32(-7), u.cm)
+    north = u.Quantity(np.float32(240), u.mm)
+    cell = u.Quantity(np.array([14, 9], dtype=np.float32), u.cm)
+
+    actual = terrain_kernel(east, north, cell=cell)
+
+    # Integrate in metres independently, allowing for quadrature round-off.
+    nodes, w = np.polynomial.legendre.leggauss(24)
+    r = np.hypot(-0.07 + 0.07 * nodes, 0.24 + 0.045 * nodes[:, None])
+    np.testing.assert_allclose(actual.m_as(u.m**-3), w @ r**-3 @ w / 4, rtol=4e-14)
