@@ -4,8 +4,16 @@ import pytest
 from astropy import units as astropy_units
 from astropy.table import QTable
 from numpy.testing import assert_allclose
+from thegeodesy import u as shared
 
+import pygeoid
 from pygeoid.conventions import units
+
+
+def test_shared_registry_and_astropy_scales():
+    assert pygeoid.u is shared
+    assert units.E.to(units.s**-2) == (1 * shared.Eotvos).m_as(shared.s**-2)
+    assert units.rev.to(units.rad) == (1 * shared.rev).m_as(shared.rad)
 
 
 def test_acceleration_aliases():

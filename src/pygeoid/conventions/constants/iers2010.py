@@ -20,12 +20,11 @@ describes the estimate only. The conventional reference is fixed.
 
 import numpy as _np
 from astropy.constants import Constant as _Constant
+from thegeodesy.conventions import iers2010 as _iers
 
 from pygeoid.conventions import units as _u
 
-####################################################
-# IERS2010 Conventions
-####################################################
+from ._adapter import as_constant as _as_constant
 
 
 class IERS2010(_Constant):
@@ -34,248 +33,70 @@ class IERS2010(_Constant):
     _has_incompatible_units = set()
 
 
-####################################################
-# Natural defining constants
-####################################################
+def _standard(symbol, name, *, abbrev=None, citation=None):
+    """Keep PyGeoid's labels, including the common abbreviation for Earth GM."""
+    definition = _iers.info(symbol)
+    reference = None
+    if citation is not None:
+        reference = f"{definition.edition}, Table 1.1 ({citation})"
 
-c = IERS2010(
-    abbrev="c",
-    name="Speed of light (SI defining constant)",
-    value=299792458.0,
-    unit="m / s",
-    uncertainty=0,
-    system="si",
-)
+    return _as_constant(
+        IERS2010,
+        definition,
+        abbrev=abbrev or symbol,
+        name=name,
+        reference=reference,
+        missing=_np.nan,
+    )
 
-####################################################
-# Auxiliary defining constants
-####################################################
 
-k = IERS2010(
-    abbrev="k",
-    name="Gaussian gravitational constant (scale-independent)",
-    value=1.720209895e-2,
-    unit="",
-    uncertainty=0,
-    system="si",
-)
-
-L_G = IERS2010(
-    abbrev="L_G",
-    name="1 - d(TT)/d(TCG) (TT/TCG rate constant)",
-    value=6.969290134e-10,
-    unit="",
-    uncertainty=0,
-    system="si",
-)
-
-L_B = IERS2010(
-    abbrev="L_B",
-    name="1 - d(TDB)/d(TCB) (TDB/TCB rate constant)",
-    value=1.550519768e-8,
-    unit="",
-    uncertainty=0,
-    system="si",
-)
-
-TDB0 = IERS2010(
-    abbrev="TDB0",
-    name="TDB - TCB at JD 2443144.5 TAI (TDB/TCB offset)",
-    value=-6.55e-5,
-    unit="s",
-    uncertainty=0,
-    system="si",
-)
-
-theta0 = IERS2010(
-    abbrev="theta0",
-    name="Earth Rotation Angle at J2000.0 (ERA/UT1)",
-    value=0.7790572732640,
-    unit=_u.rev,
-    uncertainty=0,
-    system="si",
-)
-
-dtheta_dt = IERS2010(
-    abbrev="dtheta_dt",
-    name="Rate of advance of Earth Rotation Angle (UT1 day)",
-    value=1.00273781191135448,
-    unit=_u.rev / _u.day,
-    uncertainty=0,
-    system="si",
-)
-
-####################################################
-# Natural measurable constants
-####################################################
-
-G = IERS2010(
-    abbrev="G",
-    name="Constant of gravitation (SI/proper scale)",
-    value=6.67428e-11,
-    unit="m**3 / (kg * s**2)",
-    uncertainty=6.7e-15,
-    system="si",
-)
-
-####################################################
-# Body constants
-####################################################
-
-GM_sun = IERS2010(
-    abbrev="GM_sun",
-    name="Heliocentric gravitational constant (TCB-compatible)",
-    value=1.32712442099e20,
-    unit="m**3 / s**2",
-    uncertainty=1e10,
-    system="si",
-)
-
-J2_sun = IERS2010(
-    abbrev="J2_sun",
-    name="Dynamical form factor of the Sun (scale-independent)",
-    value=2.0e-7,
-    unit="",
-    uncertainty=_np.nan,
-    system="si",
-)
-
-mu = IERS2010(
-    abbrev="mu",
-    name="Moon-Earth mass ratio (scale-independent)",
-    value=0.0123000371,
-    unit="",
-    uncertainty=4.0e-10,
-    system="si",
-)
-
-####################################################
-# Earth constants
-####################################################
-
-GM_earth_tcg = IERS2010(
+c = _standard("c", "Speed of light (SI defining constant)")
+k = _standard("k", "Gaussian gravitational constant (scale-independent)")
+L_G = _standard("L_G", "1 - d(TT)/d(TCG) (TT/TCG rate constant)")
+L_B = _standard("L_B", "1 - d(TDB)/d(TCB) (TDB/TCB rate constant)")
+TDB0 = _standard("TDB0", "TDB - TCB at JD 2443144.5 TAI (TDB/TCB offset)")
+theta0 = _standard("theta0", "Earth Rotation Angle at J2000.0 (ERA/UT1)")
+dtheta_dt = _standard("dtheta_dt", "Rate of advance of Earth Rotation Angle (UT1 day)")
+G = _standard("G", "Constant of gravitation (SI/proper scale)")
+GM_sun = _standard("GM_sun", "Heliocentric gravitational constant (TCB-compatible)")
+J2_sun = _standard("J2_sun", "Dynamical form factor of the Sun (scale-independent)")
+mu = _standard("mu", "Moon-Earth mass ratio (scale-independent)")
+GM_earth_tcg = _standard(
+    "GM_earth_tcg",
+    "Geocentric gravitational constant (TCG-compatible)",
     abbrev="GM_earth",
-    name="Geocentric gravitational constant (TCG-compatible)",
-    value=3.986004418e14,
-    unit="m**3 / s**2",
-    uncertainty=8e5,
-    reference="IERS Conventions (2010) v1.3.0, Table 1.1 (Ries et al., 1992)",
-    system="si",
+    citation="Ries et al., 1992",
 )
-
-GM_earth_tt = IERS2010(
+GM_earth_tt = _standard(
+    "GM_earth_tt",
+    "Geocentric gravitational constant (TT-compatible)",
     abbrev="GM_earth",
-    name="Geocentric gravitational constant (TT-compatible)",
-    value=3.986004415e14,
-    unit="m**3 / s**2",
-    uncertainty=GM_earth_tcg.uncertainty * (1 - float(L_G.value)),
-    reference=GM_earth_tcg.reference,
-    system="si",
+    citation="Ries et al., 1992",
 )
-
-a = IERS2010(
-    abbrev="a",
-    name="Equatorial radius of the Earth (TCG-compatible, zero tide)",
-    value=6378136.6,
-    unit="m",
-    uncertainty=0.1,
-    system="si",
+a = _standard("a", "Equatorial radius of the Earth (TCG-compatible, zero tide)")
+J2_earth = _standard(
+    "J2_earth", "Dynamical form factor of the Earth (scale-independent, zero tide)"
 )
-
-J2_earth = IERS2010(
-    abbrev="J2_earth",
-    name="Dynamical form factor of the Earth (scale-independent, zero tide)",
-    value=0.0010826359,
-    unit="",
-    uncertainty=1e-10,
-    system="si",
+rf = _standard(
+    "rf", "Inverse flattening factor of the Earth (scale-independent, zero tide)"
 )
-
-rf = IERS2010(
-    abbrev="rf",
-    name="Inverse flattening factor of the Earth (scale-independent, zero tide)",
-    value=298.25642,
-    unit="",
-    uncertainty=0.00001,
-    system="si",
+ge = _standard(
+    "ge", "Mean equatorial gravity (TCG-compatible, zero tide)", citation="Groten, 2004"
 )
-
-ge = IERS2010(
-    abbrev="ge",
-    name="Mean equatorial gravity (TCG-compatible, zero tide)",
-    value=9.7803278,
-    unit="m / s**2",
-    uncertainty=1e-6,
-    reference="IERS Conventions (2010) v1.3.0, Table 1.1 (Groten, 2004)",
-    system="si",
+W0 = _standard(
+    "W0", "Estimated potential of the geoid", citation="IAG 2015 Resolution No. 1"
 )
-
-W0 = IERS2010(
-    abbrev="W0",
-    name="Estimated potential of the geoid",
-    value=62636853.4,
-    unit="m**2 / s**2",
-    uncertainty=0.02,
-    reference="IERS Conventions (2010) v1.3.0, Table 1.1 (IAG 2015 Resolution No. 1)",
-    system="si",
-)
-
 W0_IHRF = W0
-
-R0 = IERS2010(
-    abbrev="R0",
-    name="Tabulated geopotential scale factor (TCG-compatible)",
-    value=6363672.6,
-    unit="m",
-    uncertainty=0.1,
-    system="si",
-)
-
-H = IERS2010(
-    abbrev="H",
-    name="Dynamical flattening (scale-independent)",
-    value=3273795e-9,
-    unit="",
-    uncertainty=1e-9,
-    system="si",
-)
-
-
-####################################################
-# Initial value at J2000.0
-####################################################
-
-eps0 = IERS2010(
-    abbrev="eps0",
-    name="Obliquity of the ecliptic at J2000.0 (scale-independent)",
-    value=84381.40600,
-    unit="arcsec",
-    uncertainty=0.00100,
-    system="si",
-)
-
-
-####################################################
-# Other constants
-####################################################
-
-au = IERS2010(
-    abbrev="au",
-    name="Astronomical unit (TDB-compatible)",
-    value=1.49597870700e11,
-    unit="m",
-    uncertainty=3.0,
-    system="si",
-)
-
-L_C = IERS2010(
-    abbrev="L_C",
-    name="Average value of 1 - d(TCG)/d(TCB) (TCG/TCB rate constant)",
-    value=1.48082686741e-8,
-    unit="",
-    uncertainty=2.0e-17,
-    system="si",
-)
+R0 = _standard("R0", "Tabulated geopotential scale factor (TCG-compatible)")
+H = _standard("H", "Dynamical flattening (scale-independent)")
+eps0 = _standard("eps0", "Obliquity of the ecliptic at J2000.0 (scale-independent)")
+au = _standard("au", "Astronomical unit (TDB-compatible)")
+L_C = _standard("L_C", "Average value of 1 - d(TCG)/d(TCB) (TCG/TCB rate constant)")
+k2 = _standard("k2", "Nominal degree 2 Love number k2")
+h2 = _standard("h2", "Nominal degree 2 Love number h2")
+l2 = _standard("l2", "Nominal degree 2 Shida number l2")
+DEGREE2_LOVE_NUMBERS = {"k": k2, "l": l2, "h": h2}
+k20 = _standard("k20", "Nominal degree 2 Love number k20")
 
 
 def tcg_to_tt(x):
@@ -286,50 +107,6 @@ def tcg_to_tt(x):
     requires the elapsed time from the common reference epoch.
     """
     return x * (1 - L_G)
-
-
-####################################################
-# Love and Shida numbers of the second-degree
-####################################################
-
-
-k2 = IERS2010(
-    abbrev="k2",
-    name="Nominal degree 2 Love number k2",
-    value=0.29525,
-    unit="",
-    uncertainty=0,
-    system="si",
-)
-
-h2 = IERS2010(
-    abbrev="h2",
-    name="Nominal degree 2 Love number h2",
-    value=0.6078,
-    unit="",
-    uncertainty=0,
-    system="si",
-)
-
-l2 = IERS2010(
-    abbrev="l2",
-    name="Nominal degree 2 Shida number l2",
-    value=0.0847,
-    unit="",
-    uncertainty=0,
-    system="si",
-)
-
-DEGREE2_LOVE_NUMBERS = {"k": k2, "l": l2, "h": h2}
-
-k20 = IERS2010(
-    abbrev="k20",
-    name="Nominal degree 2 Love number k20",
-    value=0.30190,
-    unit="",
-    uncertainty=0,
-    system="si",
-)
 
 
 def l2_shida_number(lat: _u.deg = None) -> _u.dimensionless_unscaled:
