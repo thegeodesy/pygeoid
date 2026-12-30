@@ -234,6 +234,24 @@ def test_reject_reversed_responses_with_identical_covariance(tmp_path, path):
         read(tmp_path / "reversed")
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("centres_ugal", [5], "dimensions"),
+        ("coefficients", [[-1, 1, 0]], "dimensions"),
+        ("labels", (("gravity", "B"), ("drift", "meter")), "label"),
+    ],
+)
+def test_network_map_needs_one_entry_per_input(tmp_path, field, value, error):
+    # A common zero, a zero coefficient or an unused label could leave
+    # the nominal tie unchanged. The stored dimensions still have to agree.
+    data = network()
+    data["reduction"][field] = value
+    save_record(tmp_path / "tie", data)
+    with pytest.raises(ValueError, match=error):
+        read(tmp_path / "tie")
+
+
 def test_network_direction_and_parent_decisions(tmp_path):
     data = network()
     save_record(tmp_path / "line", data)
