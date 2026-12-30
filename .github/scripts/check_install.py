@@ -28,7 +28,9 @@ assert find_spec("gmeterpy") is None
 assert find_spec("pyshtools") is None
 assert find_spec("pygeoid.numerics") is None
 assert find_spec("pygeoid.geometry") is None
-assert find_spec("pygeoid.earth.gravity.integrals") is None
+assert find_spec("pygeoid.earth") is None
+assert find_spec("pygeoid.conventions") is None
+assert find_spec("astropy") is None
 assert find_spec("pygeoid.fields") is None
 assert paul_coefficients(90 * u.deg, 2).shape == (3, 3)
 assert all(

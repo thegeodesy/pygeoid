@@ -78,7 +78,7 @@ def grs80_atmospheric_correction(height, kind="linear"):
     -----
     GRS 80 includes the atmosphere in the mass of the Earth. The table
     gives the correction to measured gravity for moving the atmosphere
-    inside the geoid [1]_. Between neighbouring entries :math:`(h_i,c_i)`
+    inside the geoid [Moritz2000]_. Between neighbouring entries :math:`(h_i,c_i)`
     and :math:`(h_{i+1},c_{i+1})`, linear interpolation gives
 
     .. math::
@@ -87,7 +87,7 @@ def grs80_atmospheric_correction(height, kind="linear"):
 
     References
     ----------
-    .. [1] Moritz, H. (2000). Geodetic Reference System 1980.
+    .. [Moritz2000] Moritz, H. (2000). Geodetic Reference System 1980.
        Journal of Geodesy, 74, 128–133, section 5.
        https://doi.org/10.1007/s001900050278
 
@@ -124,7 +124,7 @@ def wenzel_atmospheric_correction(height):
 
     Notes
     -----
-    With :math:`h` in metres, the Wenzel (1985) approximation [1]_
+    With :math:`h` in metres, the Wenzel (1985) approximation [Zahorec2021]_
     gives the correction in mGal as
 
     .. math::
@@ -136,7 +136,7 @@ def wenzel_atmospheric_correction(height):
 
     References
     ----------
-    .. [1] Zahorec, P. et al. (2021). The first pan-Alpine surface-gravity
+    .. [Zahorec2021] Zahorec, P. et al. (2021). The first pan-Alpine surface-gravity
        database, a modern compilation that crosses frontiers. Earth System
        Science Data, 13, 2165–2209, equation (6).
        https://doi.org/10.5194/essd-13-2165-2021
@@ -181,24 +181,24 @@ def pz90_atmospheric_correction(height):
     Notes
     -----
     PZ-90.11 accounts for the atmospheric mass above the station by
-    reducing normal gravity by a term :math:`c` [1]_. Subtracting this
+    reducing normal gravity by a term :math:`c` [PZ90]_. Subtracting this
     reduced normal gravity adds :math:`c` to the anomaly. PyGeoid uses
     the station height :math:`H` above sea level in kilometres, as in
-    the non-negative branch of [2]_. The correction in mGal is
+    the non-negative branch of [Jiang2020]_. The correction in mGal is
 
     .. math::
 
         c(H) = 0.87\exp(-0.116 H^{1.047}).
 
     PyGeoid retains the invalid fractional power below sea level.
-    The constant extension used in [2]_ is a different prescription.
+    The constant extension used in [Jiang2020]_ is a different prescription.
 
     References
     ----------
-    .. [1] Military Topographic Directorate (2014). Parameters of the
+    .. [PZ90] Military Topographic Directorate (2014). Parameters of the
        Earth 1990 (PZ-90.11). Moscow, p. 22, equations (4.17)–(4.18).
        https://timofey.pro/static/pdfdocs/010_pz-90.pdf#page=22
-    .. [2] Jiang, T., Dang, Y. and Zhang, C. (2020). Gravimetric geoid
+    .. [Jiang2020] Jiang, T., Dang, Y. and Zhang, C. (2020). Gravimetric geoid
        modeling from the combination of satellite gravity model, terrestrial
        and airborne gravity data: a case study in the mountainous area,
        Colorado. Earth, Planets and Space, 72, equation (11).

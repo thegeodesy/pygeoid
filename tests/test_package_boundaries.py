@@ -13,17 +13,15 @@ PACKAGES = {"models", "reductions", "bvp", "estimation", "io"}
 
 def test_supported_package_roots():
     root = Path(pygeoid.__file__).parent
-    remaining = {"conventions", "earth"}
     packages = {p.parent.name for p in root.glob("*/__init__.py")}
-    assert PACKAGES <= packages <= PACKAGES | remaining
+    assert packages == PACKAGES
     assert not {p.stem for p in root.glob("*.py") if not p.name.startswith("_")}
     assert find_spec("pygeoid.geometry") is None
     assert find_spec("pygeoid.fields") is None
-    assert find_spec("pygeoid.earth.tides.permanent") is None
+    for name in ("earth", "conventions"):
+        assert find_spec(f"pygeoid.{name}") is None
     for module in ("_sites", "core", "operators", "potential", "integrals"):
         assert find_spec(f"pygeoid.models.{module}") is None
-    for module in ("centrifugal", "normal", "ggm", "spherical_harmonics", "integrals"):
-        assert find_spec(f"pygeoid.earth.gravity.{module}") is None
     assert not list((root / "numerics").glob("*.py"))
     for name in ("observations", "reference", "uncertainty"):
         assert find_spec(f"pygeoid.{name}") is None
