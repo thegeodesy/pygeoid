@@ -8,7 +8,6 @@ API Reference
    :maxdepth: 2
    :hidden:
 
-   conventions/index
    estimation/index
    models/index
    earth/index

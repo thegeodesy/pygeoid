@@ -1,8 +1,5 @@
-Earth (`pygeoid.earth`)
+Earth gravity and tides
 =======================
-
-.. automodule:: pygeoid.earth
-   :members:
 
 .. toctree::
    :maxdepth: 1

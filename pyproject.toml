@@ -26,7 +26,6 @@ dependencies = [
   "thegeodesy>=0.0.20",
   "numpy",
   "scipy",
-  "astropy",
 ]
 
 [project.optional-dependencies]

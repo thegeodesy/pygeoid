@@ -70,6 +70,44 @@ def reference(points, model):
     return np.array(expected)
 
 
+def test_geometric_tide_against_de440s_at_leap_second():
+    days = [57753, 57754, 57755]
+    x, y = [0.1] * 3, [0.3] * 3
+    dut1 = [-0.409, 0.590, 0.589]
+    table = IERSTable(
+        "IERS B", "synthetic", "0" * 64, days, x, y, dut1, ["B"] * 3, ["B"] * 3
+    )
+    stamp = "2016-12-31T23:59:60"
+    point = Position.from_spherical(
+        39.5 * u.deg,
+        -105 * u.deg,
+        6371 * u.km,
+        ellipsoid=EARTH,
+        frame="ITRS",
+        epoch=Epoch.from_iso(stamp, scale="utc"),
+    )
+    points = FieldSites({"visit": Site("pier", point)})
+    rows = ObservationVector(points.ids, Quantity.exact([0] * u.uGal))
+
+    reduction = tide_reduction(
+        rows,
+        points,
+        ephemeris="erfa",
+        ut1=EarthOrientation(table),
+        pole=EarthOrientation(table, component="pole"),
+    )
+    geometric = reduction.source_effect.values.nominal.m_as(u.uGal)[0]
+
+    # Independent geometric control at this instant. JPL DE440s Moon and
+    # Sun vectors from thegeodesy 0.0.19 (tests/test_body_positions.py),
+    # rotated with ERFA c2t06a, then projected as GM*r*(1-3*cos²)/d³
+    # with factor 1.1563. Allow 0.006 microgal for the change of ephemeris.
+    # Here the lunar distance differs by 1.08 km or less and the cosine
+    # by < 1.2e-5. The 60.3 microgal scale times 6*(|dd|/d + |dcos|)
+    # bounds their combined effect. The solar difference is < 2e-6 microgal.
+    np.testing.assert_allclose(geometric, 64.0691598, rtol=0, atol=0.006)
+
+
 def test_transfer(model):
     source = sites()
     target = sites([0, 0, 6370] * u.km, (NEXT, LEAP.to_scale("tt")))

@@ -11,18 +11,26 @@ You can install ``pygeoid`` using the `pip package manager
 
     python -m pip install pygeoid
 
-To migrate from 0.0.6, install ``pygeoid==0.0.7`` in a separate environment
-with Python 3.12 or newer. It requires ``thegeodesy>=0.0.20``. Both releases
-expose the shared Pint registry via ``from pygeoid import u``.
+**Breaking change in 0.0.8.** PyGeoid no longer installs Astropy and has
+removed ``pygeoid.conventions`` and ``pygeoid.earth``. Use
+``from pygeoid import u`` for the shared Pint registry. Use
+``thegeodesy.conventions`` for constants, ``pygeoid.reductions`` for
+atmospheric corrections and dated gravity tides, ``thegeodesy.gravity``
+for slabs, caps and shells, and ``thegeodesy.earth`` for USSA76 density.
 
-PyGeoid 0.0.7 deprecates the Astropy interfaces in ``pygeoid.conventions``
-and ``pygeoid.earth``. These imports remain available for at least two minor
-releases and six months after 0.0.7. Removal requires a major release or
-an explicitly announced breaking release. Some results change in 0.0.7
-even with the existing imports. See
-:doc:`units, saved observations and constants <api/conventions/index>`,
-:ref:`atmosphere and topography <gravity-reduction>` and
-:doc:`Laplace tides <api/earth/tides/laplace>`.
+Upgrading can leave Astropy installed for other packages. For an
+editable installation, use a fresh checkout or clear stale
+``__pycache__`` directories under the two removed package paths and
+restart Python. Otherwise empty directories can appear as importable
+namespace packages.
+
+If your scripts or saved objects depend on the former imports, install
+``pygeoid==0.0.7`` in a separate environment before converting the data.
+Preserve the originals. For the unit conversions, time scales, model
+choices and changes to numerical results, see the
+`0.0.7 conventions <https://github.com/thegeodesy/pygeoid/blob/v0.0.7/docs/api/conventions/index.rst>`_,
+`gravity reductions <https://github.com/thegeodesy/pygeoid/blob/v0.0.7/docs/api/earth/gravity/index.rst>`_
+and `Laplace tides <https://github.com/thegeodesy/pygeoid/blob/v0.0.7/docs/api/earth/tides/laplace.rst>`_.
 
 For historical replay, pin ``pygeoid==0.0.6`` and its original dependencies.
 Keep the original observations, units, model settings, constants, ephemeris,

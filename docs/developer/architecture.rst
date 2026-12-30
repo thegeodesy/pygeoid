@@ -91,5 +91,4 @@ comparisons. The other four packages may use ``models`` independently.
 ``thegeodesy.fields`` associates samples and derivatives with sites.
 Harmonic coefficients, Legendre functions and synthesis belong to
 ``thegeodesy.numerics``. Use ``thegeodesy.geometry`` for positions,
-reference surfaces, local frames and geodesics. Some existing routines
-still use ``pygeoid.conventions`` and ``pygeoid.earth``.
+reference surfaces, local frames and geodesics.
