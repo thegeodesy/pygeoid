@@ -20,8 +20,10 @@ describes the estimate only. The conventional reference is fixed.
 
 import numpy as _np
 from astropy.constants import Constant as _Constant
+from astropy.utils.masked import Masked as _Masked
 from thegeodesy import u as _shared
 from thegeodesy.conventions import iers2010 as _iers
+from thegeodesy.earth import love_shida as _love_shida
 from thegeodesy.metrology import Quantity as _Measurement
 from thegeodesy.referencing.scaling import tcg_to_tt_gm as _tcg_to_tt_gm
 
@@ -191,60 +193,83 @@ def tcg_to_tt(x):
     return x * (1 - L_G)
 
 
-def l2_shida_number(lat: _u.deg = None) -> _u.dimensionless_unscaled:
-    """Return degree 2 Shida number (l2,0).
+def _latitude_number(lat, index):
+    """Keep the original sine convention for bare radians and wrapped angles."""
+    angle = lat.to_value(_u.rad) if isinstance(lat, _u.Quantity) else lat
+    mask = getattr(angle, "mask", None)
+    radians = _np.asarray(angle, dtype=float)
+    valid = _np.isfinite(radians)
+    if mask is not None:
+        valid &= ~mask
+    radians = _np.where(valid, radians, 0.0)
+    # The latitude laws depend only on sin(phi), including when an angle
+    # outside the principal latitude interval was supplied historically.
+    if _np.any(abs(radians) > _np.pi / 2):
+        radians = _np.arcsin(_np.sin(radians))
+    number = _love_shida(radians * _shared.rad)[index]
+    result = _np.where(valid, number, _np.nan) * _u.dimensionless_unscaled
+    return result if mask is None else _Masked(result, mask=mask)
 
-    If `lat` is None, the nominal degree 2 Shida number l2=0.0847
-    will be returned.
+
+def l2_shida_number(lat: _u.deg = None) -> _u.dimensionless_unscaled:
+    """Return the in-phase degree-two Shida number for horizontal displacement.
 
     Parameters
     ----------
-    lat : ~pygeoid.conventions.units.Quantity, optional
-        Geocentric (spherical) latitude. If given, a small latitude
-        dependence will be considered.
+    lat : ~astropy.units.Quantity or array_like, optional
+        Geocentric latitude. Bare numbers are radians.
 
     Returns
     -------
-    l2 : ~pygeoid.conventions.units.Quantity
-        Nominal degree 2 Shida number.
+    ~astropy.units.Quantity
+        Dimensionless values with the shape of latitude, or the nominal
+        constant if latitude is omitted.
 
     Notes
     -----
+    The nominal value is 0.0847. For a supplied latitude use the
+    latitude correction in IERS Conventions (2010), section 7.1.1,
+    p. 105, via `thegeodesy.earth.love_shida`.
 
-    References
-    ----------
-    - IERS Conventions (2010), section 7.1.1, page 105.
-
+    Examples
+    --------
+    >>> from astropy import units as u
+    >>> from pygeoid.conventions.constants.iers2010 import l2_shida_number
+    >>> round(float(l2_shida_number(0 * u.deg)), 4)
+    0.0846
     """
-    if lat is not None:
-        return l2 + 0.0002 * (3 * _np.sin(lat) ** 2 - 1) / 2
-    else:
+    if lat is None:
         return l2
+    return _latitude_number(lat, 1)
 
 
 def h2_love_number(lat: _u.deg = None) -> _u.dimensionless_unscaled:
-    """Return degree 2 Love number (h2,0).
-
-    If `lat` is None, the nominal degree 2 Love number h2=0.6078
-    will be returned.
+    """Return the in-phase degree-two Love number for radial displacement.
 
     Parameters
     ----------
-    lat : ~pygeoid.conventions.units.Quantity, optional
-        Geocentric (spherical) latitude. If given, a small latitude
-        dependence will be considered.
+    lat : ~astropy.units.Quantity or array_like, optional
+        Geocentric latitude. Bare numbers are radians.
 
     Returns
     -------
-    h2 : ~pygeoid.conventions.units.Quantity
-        Nominal degree 2 Love number.
+    ~astropy.units.Quantity
+        Dimensionless values with the shape of latitude, or the nominal
+        constant if latitude is omitted.
 
-    References
-    ----------
-    - IERS Conventions (2010), section 7.1.1, page 105.
+    Notes
+    -----
+    The nominal value is 0.6078. For a supplied latitude use the
+    latitude correction in IERS Conventions (2010), section 7.1.1,
+    p. 105, via `thegeodesy.earth.love_shida`.
 
+    Examples
+    --------
+    >>> from astropy import units as u
+    >>> from pygeoid.conventions.constants.iers2010 import h2_love_number
+    >>> round(float(h2_love_number(0 * u.deg)), 4)
+    0.6081
     """
-    if lat is not None:
-        return h2 - 0.0006 * (3 * _np.sin(lat) ** 2 - 1) / 2
-    else:
+    if lat is None:
         return h2
+    return _latitude_number(lat, 0)
