@@ -7,23 +7,66 @@ from numbers import Integral
 from types import MappingProxyType
 
 import numpy as np
+from scipy.sparse import csr_matrix
 from scipy.spatial import KDTree
 from thegeodesy import analysis, u
 from thegeodesy.data import ObservationVector
 from thegeodesy.fields import FieldSites
-from thegeodesy.gravity import RadialGravity
+from thegeodesy.gravity import RadialGravity, harmonic_observables
 from thegeodesy.metrology import Quantity, Source, magnitude_in, propagate
+from thegeodesy.numerics import Harmonics
 
 from pygeoid.models import GravityObservations, PotentialObservations
 
+# Fully normalised P₂₀ is √5 P₂. The 1/3 cancels the factor of three
+# from differentiating the degree-two potential radially.
+_MODES = (
+    Harmonics([1], [0]),
+    Harmonics([0, 0, 0, 1 / (3 * np.sqrt(5)), 0, 0], np.zeros(6)),
+)
 
-def _basis(sites, radius_m):
-    r = sites.radii
-    z = sites.xyz[np.arange(2, 3 * len(sites.ids), 3)]
-    s = z / r
-    p = (3 * s * s - 1) / 2
-    q = Quantity.exact(radius_m * u.m) / r
-    return q, p
+
+def _meridian(xyz):
+    """Rotate zonal inputs to longitude zero, preserving signed displacements."""
+    x, y, z = xyz.nominal.m_as(u.m).reshape(-1, 3).T
+    h = np.hypot(x, y)
+    points = np.column_stack((h, np.zeros_like(h), z))
+
+    # Form x dx + y dy before division by h. A purely azimuthal error
+    # then cancels before harmonic synthesis, even for an unknown source.
+    # At a pole both zonal observables have zero horizontal derivative.
+    cols = np.arange(points.size)
+    rows = cols.copy()
+    rows[1::3] -= 1
+    weights = np.column_stack((x, y, np.ones_like(h)))
+    project = csr_matrix((weights.ravel(), (rows, cols)), shape=(cols.size, cols.size))
+    scale = np.ones(points.size)
+    np.divide(1, h, out=scale[::3], where=h != 0)
+    responses = {
+        source: (project @ effect).multiply(scale[:, None])
+        for source, effect in xyz.responses.items()
+    }
+    return Quantity.from_responses(points.ravel() * u.m, responses)
+
+
+def _basis(xyz, radius_m, fields):
+    """Return dimensionless mode responses for T/R and inward acceleration."""
+    radius = radius_m * u.m
+    acceleration = 1 * u.m / u.s**2
+    gm = acceleration * radius**2
+    xyz = _meridian(xyz)
+    modes = [
+        harmonic_observables(mode, xyz, gm=gm, reference_radius=radius, fields=fields)
+        for mode in _MODES
+    ]
+
+    terms = {}
+    if "potential" in fields:
+        scale = acceleration * radius
+        terms["potential"] = tuple(mode.potential / scale for mode in modes)
+    if "inward" in fields:
+        terms["inward"] = tuple(mode.inward / acceleration for mode in modes)
+    return terms
 
 
 def _background(data, background):
@@ -139,21 +182,24 @@ def _equations(data, background, radius_m):
     if y.uncertainty.missing:
         raise ValueError("Unresolved gravity or potential uncertainty")
 
-    q, p = _basis(data.sites, radius_m)
+    # Bound each mode before cancellation at a P₂ node or in a tie or mean.
+    xyz = data.sites.xyz
+    q = radius_m / np.hypot.reduce(xyz.nominal.m_as(u.m).reshape(-1, 3), axis=1)
     q2 = q * q
     if isinstance(data, PotentialObservations):
+        field = "potential"
         y = (y / (radius_m * u.m)).to(u.uGal)
         first, second = q, q2 * q / 3
     else:
+        field = "inward"
         first, second = q2, q2 * q2
+
+    terms = _basis(xyz, radius_m, (field,))[field]
     columns = [
         data.operator.apply(ObservationVector(data.sites.ids, term)).values
-        for term in (first, second * p)
+        for term in terms
     ]
-    # Use unsigned radial envelopes before cancellation by ties or means.
-    envelope = abs(data.operator.matrix) @ np.column_stack(
-        [first.nominal.magnitude, second.nominal.magnitude]
-    )
+    envelope = abs(data.operator.matrix) @ np.column_stack((first, second))
     return y, columns, envelope
 
 
@@ -234,18 +280,20 @@ class TwoModeFit:
         The supplied background and rotation are excluded.
         """
         _check_sites(self.data.sites, sites)
-        q, p = _basis(sites, self.radius_m)
+        return RadialGravity(sites, **self._predict(sites, ("potential", "inward")))
+
+    def _predict(self, sites, fields):
+        basis = _basis(sites.xyz, self.radius_m, fields)
         c, a = self.coefficients[0], self.coefficients[1]
-        q2 = q * q
-        g = c * q2 + a * q2 * q2 * p
-        potential = ((c * q + a * q * q2 * p / 3) * (self.radius_m * u.m)).to(
-            u.m**2 / u.s**2
-        )
-        return RadialGravity(
-            sites,
-            ObservationVector(sites.ids, potential),
-            ObservationVector(sites.ids, g.to(u.uGal)),
-        )
+        predictions = {}
+        for field, (first, second) in basis.items():
+            value = c * first + a * second
+            if field == "potential":
+                value = (value * (self.radius_m * u.m)).to(u.m**2 / u.s**2)
+            else:
+                value = value.to(u.uGal)
+            predictions[field] = ObservationVector(sites.ids, value)
+        return predictions
 
     def prediction_errors(self, held_out, *, background):
         """Compare a training fit with observations at held-out sites.
@@ -289,12 +337,8 @@ class TwoModeFit:
         if self.potential is not None:
             _check_holdout(self.potential, held_out)
 
-        field = self.predict(held_out.sites)
-        signal = (
-            field.inward
-            if isinstance(held_out, GravityObservations)
-            else field.potential
-        )
+        field = "inward" if isinstance(held_out, GravityObservations) else "potential"
+        signal = self._predict(held_out.sites, (field,))[field]
         reduced = held_out.observations.values - _background(held_out, background)
         errors = reduced - held_out.operator.apply(signal).values
         return ObservationVector(held_out.observations.ids, errors)

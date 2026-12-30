@@ -173,6 +173,100 @@ def test_potential_radial_derivative_and_pole():
     assert_allclose((v[1] - v[2]) / (2 * step) * 1e8, g[0], rtol=2e-10)
 
 
+def test_cartesian_responses_at_zonal_node_and_south_pole():
+    def sites(shift):
+        points = {"node": [1, -1, 1], "pole": [0, 0, -1]}
+        return FieldSites(
+            {
+                key: Site(key, Position(shift + xyz * u.m * R, SURFACE, "F", T))
+                for key, xyz in points.items()
+            }
+        )
+
+    # Independent survey and target translations, each shared by both sites.
+    survey = Quantity(np.zeros(3) * u.m, uncertainty=1)
+    target = Quantity(np.zeros(3) * u.m, uncertainty=1)
+    data = observations(Quantity([1, -6] * u.uGal, uncertainty=1), sites(survey))
+
+    result = fit(data)
+    beta = result.coefficients
+    prediction = result.predict(sites(target))
+    g, v = prediction.inward.values, prediction.potential.values
+
+    # For X = x/R the radii are sqrt(3) and 1. The gravity rows give
+    # c/3 = 1 and c + a = -6. At the node P₂ vanishes but its gradient
+    # in X is (-1, 1, 2)/3. Differentiate g and T/R in µGal at fixed c, a.
+    dg = np.array([[-1 / 3, 1 / 3, -4 / 3], [0, 0, -30]])
+    t = 1 / (3 * np.sqrt(3))
+    dv = np.array([[-2 * t, 2 * t, -5 * t], [0, 0, -6]])
+    # At fixed readings the fitted amplitudes cancel the survey displacement.
+    db = -np.linalg.solve([[1 / 3, 0], [1, 1]], dg)
+
+    # Allow absolute roundoff in the two-row solve and harmonic sums on
+    # scales of tens of µGal, including cancellation of the polar potential.
+    unit = u.m**2 / u.s**2
+    assert g.nominal.units == u.uGal
+    assert v.nominal.units == unit
+    assert_allclose(beta.nominal.m_as(u.uGal), [3, -9], rtol=0, atol=2e-12)
+    assert_allclose(g.nominal.m_as(u.uGal), [1, -6], rtol=0, atol=2e-12)
+    assert_allclose(v.nominal.m_as(unit) / K, [np.sqrt(3), 0], rtol=0, atol=2e-12)
+
+    # With 1 m² per axis the cross-covariances give signed derivatives
+    # per metre. Convert to X and T/R for the same roundoff allowance.
+    beta_shift = beta.covariance(survey).m_as(u.uGal * u.m)
+    g_shift = g.covariance(target).m_as(u.uGal * u.m)
+    v_shift = v.covariance(target).m_as(unit * u.m)
+    assert_allclose(R * beta_shift, db, rtol=0, atol=2e-12)
+    assert_allclose(R * g_shift, dg, rtol=0, atol=2e-12)
+    assert_allclose(R * v_shift / K, dv, rtol=0, atol=2e-12)
+
+
+@pytest.mark.parametrize("radial", [0.0, 2.0**-48])
+def test_unresolved_azimuthal_motion_in_a_zonal_field(radial):
+    # At (3/5, 4/5, 0) the direction (-4/5, 3/5, 0) is due east.
+    # A tiny radial component must remain unresolved, however small.
+    shift = Quantity(0 * u.m, name="motion")
+    xyz = Quantity.exact([0.6 * R, 0.8 * R, 0] * u.m)
+    xyz += shift * np.array([-0.8 + radial, 0.6, 0])
+    site = Site("A", Position(xyz, SURFACE, "F", T))
+    sites = FieldSites({"A": site, "B": point(30), "C": point(60)})
+
+    result = fit(observations(sites=sites))
+    prediction = result.predict(sites)
+    for values in (
+        result.coefficients,
+        prediction.inward.values,
+        prediction.potential.values,
+    ):
+        assert bool(values.uncertainty.missing) == bool(radial)
+
+
+def test_varying_radius_at_a_zonal_node_cannot_resolve_degree_two():
+    # At sin(latitude) = 1/sqrt(3) only roundoff survives in the second
+    # column. Normalising by its tiny signed responses would suggest rank two.
+    latitude = np.degrees(np.arcsin(1 / np.sqrt(3)))
+    sites = FieldSites({"A": point(latitude), "B": point(latitude, 2 * R)})
+    data = observations(Quantity([4, 1] * u.uGal, uncertainty=1), sites)
+
+    with pytest.raises(ValueError, match="rank"):
+        fit(data)
+
+
+def test_zero_field_retains_the_shared_reading_error():
+    zero = Quantity(0 * u.uGal, uncertainty=1)
+    readings = Quantity(np.zeros(3) * u.uGal, uncertainty=1) + zero
+    result = fit(observations(readings))
+    prediction = result.predict(FieldSites({"N": point(90, 2 * R)}))
+    g, v = prediction.inward.values, prediction.potential.values
+
+    # A common surface offset enters only the monopole. At 2R its responses
+    # are 1/4 and 1/2, up to roundoff in the fit and unit conversion.
+    assert g.nominal.magnitude[0] == v.nominal.magnitude[0] == 0
+    assert_allclose(g.covariance(zero).m_as(u.uGal**2), [0.25], rtol=2e-14)
+    actual = v.covariance(zero).m_as(u.m**2 / u.s**2 * u.uGal)
+    assert_allclose(actual, [K / 2], rtol=2e-14)
+
+
 def test_reduced_rows_preserve_information_and_ties_lose_the_datum():
     data = observations()
     rows = {
