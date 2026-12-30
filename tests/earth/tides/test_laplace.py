@@ -4,19 +4,28 @@ from astropy import units as u
 from astropy.constants import g0
 from astropy.coordinates import (
     ITRS,
+    CartesianRepresentation,
     Latitude,
     Longitude,
     SphericalRepresentation,
     solar_system_ephemeris,
 )
 from astropy.time import Time
-from astropy.utils import iers
+from astropy.utils import data, iers
 from astropy.utils.masked import Masked
 from numpy.testing import assert_allclose
+from thegeodesy import u as shared
+from thegeodesy.data import IERSTable, ObservationVector
+from thegeodesy.fields import FieldSites
+from thegeodesy.geometry import Ellipsoid, Position, Site
+from thegeodesy.metrology import Quantity
+from thegeodesy.referencing import EarthOrientation, Epoch
 
 from pygeoid.conventions import units
 from pygeoid.conventions.constants import de440, iers2010
+from pygeoid.earth.tides import laplace
 from pygeoid.earth.tides.laplace import LaplaceTidalEquation
+from pygeoid.reductions import tide_reduction
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +49,133 @@ def test_laplace_defaults():
     assert tides.love == iers2010.DEGREE2_LOVE_NUMBERS
     assert tides.gravimetric_factor == 1.1563
     assert tides.diminishing_factor == 0.6947
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"bodies": ["Earth"]},
+        {"bodies": ["Pluto"]},
+        {"bodies": ["unknown"]},
+        {"parts": ["unknown"]},
+        {"love": {"k": 0.3, "h": 0.6}},
+    ],
+)
+def test_invalid_model_rejected_before_body_lookup(options):
+    with pytest.raises(ValueError):
+        LaplaceTidalEquation(**options)
+
+
+def test_apparent_lookup_stays_offline_and_preserves_selection(monkeypatch):
+    epoch = Time("2017-06-10", scale="tt")
+    lookup = laplace.get_body
+    calls = []
+
+    def check_lookup(body, time, *, ephemeris):
+        assert not iers.conf.auto_download
+        assert not data.conf.allow_internet
+        calls.append((body, ephemeris))
+        if ephemeris == "missing.bsp":
+            raise FileNotFoundError(ephemeris)
+        return lookup(body, time, ephemeris=ephemeris)
+
+    def forbid_selection(*args, **kwargs):
+        pytest.fail("Changed the global ephemeris")
+
+    monkeypatch.setattr(solar_system_ephemeris, "set", forbid_selection)
+    monkeypatch.setattr(laplace, "get_body", check_lookup)
+    with (
+        iers.conf.set_temp("auto_download", True),
+        data.conf.set_temp("allow_internet", True),
+    ):
+        default = LaplaceTidalEquation()._get_bodies(epoch)
+        explicit = LaplaceTidalEquation(ephemeris="builtin")._get_bodies(epoch)
+        assert iers.conf.auto_download and data.conf.allow_internet
+        for left, right in zip(default, explicit, strict=True):
+            np.testing.assert_array_equal(left.cartesian.xyz, right.cartesian.xyz)
+
+        with pytest.raises(ValueError, match="same ephemeris"):
+            LaplaceTidalEquation(ephemeris="missing.bsp")._get_bodies(epoch)
+        assert iers.conf.auto_download and data.conf.allow_internet
+
+        monkeypatch.setattr(solar_system_ephemeris, "get", lambda: "missing.bsp")
+        with pytest.raises(FileNotFoundError, match="missing.bsp"):
+            LaplaceTidalEquation(ephemeris="missing.bsp")._get_bodies(epoch)
+        assert iers.conf.auto_download and data.conf.allow_internet
+
+    assert calls == [
+        ("moon", None),
+        ("sun", None),
+        ("moon", "builtin"),
+        ("sun", "builtin"),
+        ("moon", "missing.bsp"),
+    ]
+
+
+def test_simultaneous_and_apparent_positions_at_leap_second(monkeypatch):
+    # Give both transformations the same synthetic pole and UT1 series.
+    days = [57753, 57754, 57755]
+    x, y = [0.1] * 3, [0.3] * 3
+    dut1 = [-0.409, 0.590, 0.589]
+    table = IERSTable(
+        "IERS B", "synthetic", "0" * 64, days, x, y, dut1, ["B"] * 3, ["B"] * 3
+    )
+    local = iers.IERS_B(
+        dict(MJD=days * u.d, PM_x=x * u.arcsec, PM_y=y * u.arcsec, UT1_UTC=dut1 * u.s)
+    )
+    stamp = "2016-12-31T23:59:60"
+    station = (Time(stamp, scale="utc"), 39.5 * u.deg, -105 * u.deg, 6371 * u.km)
+    point = Position.from_spherical(
+        39.5 * shared.deg,
+        -105 * shared.deg,
+        6371 * shared.km,
+        ellipsoid=Ellipsoid("sphere", "Earth", 6371 * shared.km, 0),
+        frame="ITRS",
+        epoch=Epoch.from_iso(stamp, scale="utc"),
+    )
+    sites = FieldSites({"visit": Site("pier", point)})
+    rows = ObservationVector(sites.ids, Quantity.exact([0] * shared.uGal))
+
+    model = LaplaceTidalEquation(ephemeris="builtin")
+    with iers.earth_orientation_table.set(local):
+        apparent = model.gravity(*station).to_value(u.uGal)
+    reduction = tide_reduction(
+        rows,
+        sites,
+        ephemeris="erfa",
+        ut1=EarthOrientation(table),
+        pole=EarthOrientation(table, component="pole"),
+    )
+    geometric = reduction.source_effect.values.nominal.m_as(shared.uGal)[0]
+
+    # Independent geometric control at this instant. JPL DE440s Moon and
+    # Sun vectors from thegeodesy 0.0.19 (tests/test_body_positions.py),
+    # rotated with ERFA c2t06a, then projected as GM*r*(1-3*cos²)/d³
+    # with factor 1.1563. Allow 0.006 microgal for the change of ephemeris.
+    # Here the lunar distance differs by 1.08 km or less and the cosine
+    # by < 1.2e-5. The 60.3 microgal scale times 6*(|dd|/d + |dcos|)
+    # bounds their combined effect. The solar difference is < 2e-6 microgal.
+    assert_allclose(geometric, 64.0691598, rtol=0, atol=0.006)
+
+    # This model difference is about +0.00577 microgal here. The wide
+    # interval distinguishes the two conventions without testing the
+    # ephemerides' absolute accuracy or freezing a particular Astropy build.
+    assert 0.004 < geometric - apparent < 0.008
+
+    # Substituting the simultaneous vectors in the legacy calculation
+    # isolates the change in geometry. Allow binary64 round-off in the
+    # projections and unit conversions at the 100 microgal scale.
+    vectors = reduction.source_positions.vectors
+    bodies = [
+        ITRS(
+            CartesianRepresentation(vectors[name].m_as(shared.m)[0] * u.m),
+            obstime=station[0],
+        )
+        for name in model.bodies
+    ]
+    monkeypatch.setattr(model, "_get_bodies", lambda time: bodies)
+    same = model.gravity(*station).to_value(u.uGal)
+    assert_allclose(same, geometric, rtol=0, atol=2e-11)
 
 
 def test_factors_derived_from_nominal_love_numbers():

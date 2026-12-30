@@ -8,13 +8,16 @@ from ._atmosphere import (
 from ._harmonic import HarmonicReduction, harmonic_reduction
 from ._normal import NormalGravityReduction
 from ._terrain import terrain_kernel
+from ._tides import TideReduction, tide_reduction
 
 __all__ = [
     "HarmonicReduction",
     "NormalGravityReduction",
+    "TideReduction",
     "grs80_atmospheric_correction",
     "harmonic_reduction",
     "pz90_atmospheric_correction",
     "terrain_kernel",
+    "tide_reduction",
     "wenzel_atmospheric_correction",
 ]
