@@ -2,6 +2,10 @@ from decimal import Decimal
 
 import astropy.units as u
 import numpy as np
+from astropy.uncertainty import Distribution
+from astropy.utils.masked import Masked
+from thegeodesy import u as shared
+from thegeodesy.metrology import Quantity
 
 import pygeoid.conventions.constants.iers2010 as iers2010
 
@@ -13,6 +17,8 @@ def test_earth_gm_common_estimate():
     assert tcg.value == 398_600_441_800_000
     assert tcg.uncertainty == 800_000
     assert tcg.reference == tt.reference
+    assert tcg.si is tcg
+    assert tt.si is tt
     assert "Ries et al." in tcg.reference
 
     # IERS 2010, section 1.2. Use the decimal definition of the rate
@@ -28,6 +34,84 @@ def test_earth_gm_common_estimate():
     # The published TT value is rounded to the nearest 10^5 m³/s².
     assert tt.value == 398_600_441_500_000
     assert abs(tt.value - scaled) < 50_000
+
+
+def test_tcg_to_tt_preserves_astropy_units_and_shape():
+    # The legacy interface accepts arbitrary shapes and bare numbers.
+    values = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    unit = u.km**3 / u.s**2
+    scaled = iers2010.tcg_to_tt(values * unit)
+    assert scaled.unit == unit
+    assert scaled.shape == (2, 3)
+    expected = values * float(1 - Decimal("6.969290134e-10"))
+    np.testing.assert_array_equal(scaled.value, expected)
+    assert iers2010.tcg_to_tt(1).unit == u.dimensionless_unscaled
+    assert iers2010.tcg_to_tt(2 * u.m) == expected[0, 1] * u.m
+
+
+def test_tcg_to_tt_shared_gravitational_parameters():
+    unit = shared.m**3 / shared.s**2
+    gm = Quantity(398_600_441_800_000 * unit, uncertainty=800_000)
+    scaled = iers2010.tcg_to_tt(gm)
+
+    assert isinstance(scaled, Quantity)
+    assert scaled.responses.keys() == gm.responses.keys()
+    assert scaled.uncertainty.std.magnitude == iers2010.GM_earth_tt.uncertainty
+    assert iers2010.tcg_to_tt(gm.nominal) == scaled.nominal
+
+
+def test_tcg_to_tt_retains_kilometres_before_scaling():
+    # Converting to SI in single precision first would round away more
+    # than the TT correction. These binary32 inputs are exactly representable.
+    values = np.array([398600.4375, 401234.28125], dtype=np.float32)
+    unit = u.km**3 / u.s**2
+    gm = values * unit
+    scaled = iers2010.tcg_to_tt(gm)
+
+    rate = 1 - Decimal("6.969290134e-10")
+    expected = [float(Decimal(float(value)) * rate) for value in values]
+    assert scaled.unit == unit and scaled.dtype == np.float64
+    np.testing.assert_array_max_ulp(scaled.value, expected, maxulp=1)
+    np.testing.assert_array_equal(gm.value, values)
+
+
+def test_tcg_to_tt_keeps_legacy_masks():
+    gm = Masked([1.0, 2.0] * u.m**3 / u.s**2, mask=[False, True])
+    scaled = iers2010.tcg_to_tt(gm)
+    np.testing.assert_array_equal(scaled.mask, gm.mask)
+    assert scaled.unit == gm.unit
+    assert scaled[0] == float(1 - Decimal("6.969290134e-10")) * gm.unit
+
+
+def test_tcg_to_tt_scales_every_astropy_sample():
+    unit = u.m**3 / u.s**2
+    samples = np.arange(1.0, 11.0).reshape(2, 5) * unit
+    factor = float(1 - Decimal("6.969290134e-10"))
+    for values in (samples[0], samples):
+        result = iers2010.tcg_to_tt(Distribution(values))
+        assert result.distribution.unit == unit
+        np.testing.assert_array_equal(result.distribution.value, values.value * factor)
+
+
+def test_tcg_to_tt_preserves_other_pint_inputs():
+    array = np.arange(1.0, 5.0).reshape(2, 2) * shared.m**3 / shared.s**2
+    factor = float(1 - Decimal("6.969290134e-10"))
+    for value in (12 * shared.m, array):
+        result = iers2010.tcg_to_tt(value)
+        assert result.units == value.units
+        assert result.magnitude.unit == u.dimensionless_unscaled
+        np.testing.assert_array_equal(result.magnitude.value, value.magnitude * factor)
+
+
+def test_tcg_to_tt_uses_shared_result_in_the_input_unit(monkeypatch):
+    def scale(value):
+        assert value.units == shared.km**3 / shared.s**2
+        assert value.magnitude == 12
+        return 7 * value.units
+
+    monkeypatch.setattr(iers2010, "_tcg_to_tt_gm", scale)
+    unit = u.km**3 / u.s**2
+    assert iers2010.tcg_to_tt(12 * unit) == 7 * unit
 
 
 def test_equatorial_gravity():

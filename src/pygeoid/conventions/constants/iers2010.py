@@ -20,7 +20,10 @@ describes the estimate only. The conventional reference is fixed.
 
 import numpy as _np
 from astropy.constants import Constant as _Constant
+from thegeodesy import u as _shared
 from thegeodesy.conventions import iers2010 as _iers
+from thegeodesy.metrology import Quantity as _Measurement
+from thegeodesy.referencing.scaling import tcg_to_tt_gm as _tcg_to_tt_gm
 
 from pygeoid.conventions import units as _u
 
@@ -98,14 +101,80 @@ l2 = _standard("l2", "Nominal degree 2 Shida number l2")
 DEGREE2_LOVE_NUMBERS = {"k": k2, "l": l2, "h": h2}
 k20 = _standard("k20", "Nominal degree 2 Love number k20")
 
+# Preserve exact magnitudes in the two catalogue units without converting
+# kilometre-based values to SI and back.
+_GM_UNITS = {
+    _u.m**3 / _u.s**2: _shared.m**3 / _shared.s**2,
+    _u.km**3 / _u.s**2: _shared.km**3 / _shared.s**2,
+}
+
 
 def tcg_to_tt(x):
-    """Scale a TCG-compatible quantity by the defining rate 1 − L_G.
+    """Scale a TCG-compatible gravitational parameter to TT.
 
-    Use this relation for quantities such as the geocentric gravitational
-    parameter (IERS Conventions 2010, section 1.2). Converting an epoch
-    requires the elapsed time from the common reference epoch.
+    Parameters
+    ----------
+    x : astropy.units.Quantity, pint.Quantity, thegeodesy.metrology.Quantity, array_like
+        TCG-compatible gravitational parameter in m³/s² or equivalent units.
+        Supply a positive finite scalar or vector for the shared GM
+        conversion. Other legacy Astropy and Pint inputs and bare numbers
+        retain elementwise scaling.
+
+    Returns
+    -------
+    Quantity
+        TT-compatible value in the input units. Measurements retain their
+        uncertainty sources. Bare numbers give a dimensionless Astropy quantity.
+
+    Raises
+    ------
+    ValueError
+        If a thegeodesy measurement is invalid for GM scaling.
+
+    Notes
+    -----
+    The factor is :math:`1-L_G` (IERS Conventions 2010, section 1.2,
+    `Chapter 1 <https://iers-conventions.obspm.fr/conventions/content/chapter1/icc1.pdf#page=5>`_).
+    Only quantities with this scaling law have that interpretation.
+    Converting an epoch requires the elapsed time from the common reference
+    epoch.
+
+    Plain Astropy scalars and vectors in the catalogue units m³/s² and
+    km³/s² use the shared conversion directly. Other Astropy units, masks
+    and sample distributions use Astropy arithmetic with the same factor.
+
+    Examples
+    --------
+    >>> from pygeoid.conventions.constants import iers2010
+    >>> result = iers2010.tcg_to_tt(iers2010.GM_earth_tcg)
+    >>> round(float(result.value))
+    398600441522204
     """
+    if isinstance(x, _Measurement):
+        return _tcg_to_tt_gm(x)
+
+    if isinstance(x, _shared.Quantity):
+        try:
+            return _tcg_to_tt_gm(x)
+        except ValueError:
+            # The legacy product also accepts other units and array shapes.
+            return x * (1 - L_G)
+
+    # Astropy subclasses such as distributions can store many samples
+    # at each position. Leave their storage and arithmetic to Astropy.
+    if (
+        (type(x) is _u.Quantity or isinstance(x, _Constant))
+        and x.unit in _GM_UNITS
+        and x.ndim <= 1
+        and x.size
+        and x.dtype.kind in "iuf"
+        and x.dtype.itemsize <= 8
+        and _np.all(_np.isfinite(x.value) & (x.value > 0))
+    ):
+        gm = _shared.Quantity(x.value, _GM_UNITS[x.unit])
+        return _u.Quantity(_tcg_to_tt_gm(gm).magnitude, x.unit)
+
+    # Preserve Astropy masks, arbitrary shapes and other legacy inputs.
     return x * (1 - L_G)
 
 
