@@ -8,6 +8,7 @@ from thegeodesy.geometry import geocentric_to_geodetic
 from thegeodesy.gravity import (
     HarmonicField,
     LevelEllipsoid,
+    disturbing_functionals,
     harmonic_field,
     normal_gravity,
     subtract_normal_zonals,
@@ -37,6 +38,19 @@ class HarmonicReduction:
     east_deflection: u.Quantity
 
     @property
+    def _linear(self):
+        # Only the deflections depend on tilt. Those were computed at
+        # the site. Return fresh quantities for in-place unit conversions.
+        return _functionals(
+            self.total,
+            self.reference,
+            self.reference_potential,
+            self.disturbing,
+            self.normal,
+            0 * u.rad,
+        )
+
+    @property
     def gravity_disturbance(self):
         """Gravity magnitude less normal gravity, or None for a high-pass band."""
         if self.total.model.first_degree:
@@ -46,28 +60,35 @@ class HarmonicReduction:
     @property
     def spherical_disturbance(self):
         """Inward radial derivative of the disturbing potential."""
-        return -self.disturbing.outward
+        return self._linear.spherical_disturbance
 
     @property
     def spherical_anomaly(self):
         """Spherical disturbance less twice the disturbing potential over radius."""
-        return (
-            self.spherical_disturbance
-            - 2 * self.disturbing.potential / self.total.harmonics.radius
-        )
+        return self._linear.spherical_anomaly
 
     @property
     def height_anomaly(self):
         """First-order Bruns height including the selected potential offset."""
-        offset = self.reference.surface_potential - self.reference_potential
-        if self.total.model.first_degree:
-            offset = 0 * offset
-        return (self.disturbing.potential + offset) / self.normal
+        return self._linear.height_anomaly
 
     @property
     def deflection(self):
         """Magnitude of the first-order vertical deflection."""
         return np.hypot(self.north_deflection, self.east_deflection)
+
+
+def _functionals(total, reference, reference_potential, disturbing, gamma, tilt):
+    offset = 0 * u.m**2 / u.s**2
+    if total.model.first_degree == 0:
+        offset = reference.surface_potential - reference_potential
+    return disturbing_functionals(
+        disturbing,
+        radius=total.harmonics.radius,
+        normal_gravity=gamma,
+        tilt=tilt,
+        potential_offset=offset,
+    )
 
 
 def _residual(model, reference):
@@ -130,7 +151,8 @@ def harmonic_reduction(
     refines the inverse when the initial solution fails to reproduce
     the Cartesian position to round-off.
 
-    The spherical disturbance and anomaly are
+    `thegeodesy.gravity.disturbing_functionals` evaluates the spherical
+    disturbance and anomaly as
     :math:`-T_r` and :math:`-T_r-2T/r`. Use the closed normal gravity
     magnitude :math:`\gamma` at the physical point for Bruns' approximation
     :math:`(T+U_0-W_0)/\gamma`. Project the negative disturbing gradient
@@ -195,14 +217,15 @@ def harmonic_reduction(
     gamma = normal_gravity(
         site.latitude, ellipsoidal_height=site.height, field=reference
     )
-    tilt = site.tilt.m_as(u.rad)
-    north = np.cos(tilt) * disturbing.north - np.sin(tilt) * disturbing.outward
+    linear = _functionals(
+        total, reference, reference_potential, disturbing, gamma, site.tilt
+    )
     return HarmonicReduction(
         total,
         reference,
         reference_potential,
         disturbing,
         gamma,
-        -north / gamma * u.rad,
-        -disturbing.east / gamma * u.rad,
+        linear.north_deflection,
+        linear.east_deflection,
     )
