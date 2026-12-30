@@ -11,6 +11,7 @@ from astropy.coordinates import (
 )
 from astropy.time import Time
 from astropy.utils import iers
+from astropy.utils.masked import Masked
 from numpy.testing import assert_allclose
 
 from pygeoid.conventions import units
@@ -109,6 +110,10 @@ def test_degree_two_fixed_moon(monkeypatch, latitude, declination, hour_angle):
         [0.0847 * northward, 0.0847 * eastward, 0.6078 * potential],
     )
 
+    horizontal = np.hypot(northward, eastward)
+    check(tide.tilt(*station), height / radius, -0.6947 * horizontal)
+    check(tide.tilt(*station, elastic=False), height / radius, horizontal)
+
     length = 1 * u.km
     for azimuth, component in [(0 * u.deg, northward), (90 * u.deg, eastward)]:
         check(tide.tilt(*station, azimuth), height / radius, 0.6947 * component)
@@ -163,3 +168,170 @@ def test_astropy_time_and_angles(method, unit, defaults):
         assert scalar.unit == unit
         assert scalar.shape == components
         assert_allclose(batch.value[..., index], scalar.value, rtol=1e-11)
+
+
+def test_signed_response_and_equilibrium(monkeypatch):
+    tide = LaplaceTidalEquation(
+        bodies=["moon"],
+        love={"h": 0.5, "l": 0.25, "k": 0.2},
+        gravimetric_factor=1.3,
+        diminishing_factor=-0.4,
+    )
+    # At x = 2 m, a source on the xy bisector with GM/d³ = 1 s⁻²
+    # gives V = 1 m²/s² and (radial, east) acceleration (1, 3) m/s².
+    moon = ITRS(SphericalRepresentation(45 * u.deg, 0 * u.deg, 1 * u.km))
+    monkeypatch.setattr(tide, "_get_bodies", lambda time: [moon])
+    tide.bodies_gm = [1 * u.km**3 / u.s**2]
+    station = (Time("2020-01-01"), 0 * u.rad, 0 * u.deg, 200 * u.cm)
+    g = 1000 * u.cm / u.s**2
+    east = np.pi / 2 * u.rad
+
+    # Allow for trigonometric rounding and SI conversions.
+    def check(actual, expected):
+        assert_allclose(actual.value, expected, rtol=1e-14, atol=1e-15)
+
+    check(tide.gravity(*station), -1.3)
+    check(tide.gravity(*station, elastic=False), -1)
+    check(tide.deformation_potential(*station), 0.2)
+    check(tide.geoidal_height(*station, g), 0.12)
+    check(tide.physical_height(*station, g), 0.04)
+    check(tide.displacement(*station, g), [0, 0.15, 0.05])
+    check(tide.displacement(*station, g, False), [0, 0.6, 0.1])
+    check(tide.tilt(*station, east, g), -0.12)
+    check(tide.tilt(*station, None, g), 0.12)
+    check(tide.tilt(*station, east, g, False), -0.3)
+    check(tide.tilt(*station, None, g, False), 0.3)
+    check(tide.physical_height_difference(*station, east, 0.01 * u.km, g), 1.2)
+
+    # Only None substitutes the combinations of the supplied Love numbers.
+    derived = LaplaceTidalEquation(
+        bodies=tide.bodies,
+        love=tide.love,
+        gravimetric_factor=None,
+        diminishing_factor=None,
+    )
+    derived.bodies_gm = tide.bodies_gm
+    monkeypatch.setattr(derived, "_get_bodies", tide._get_bodies)
+    check(derived.gravity(*station), -1.2)
+    check(derived.tilt(*station, east, g), 0.21)
+    check(derived.physical_height(*station, g), -0.07)
+
+
+def test_polar_meridians_and_broadcast_epochs(monkeypatch):
+    tide = LaplaceTidalEquation(bodies=["sun", "moon"], parts=["tesseral"])
+    epochs = Time(["2020-01-01", "2020-01-02"])
+    # Only the xz source contributes. Doubling its distance divides the
+    # horizontal acceleration by eight. Swapping GMs would double it.
+    sun = ITRS(SphericalRepresentation(0 * u.deg, 45 * u.deg, [100, 200] * u.m))
+    moon = ITRS(SphericalRepresentation(0 * u.deg, 0 * u.deg, 100 * u.m))
+    tide.bodies_gm = [1e6 * u.m**3 / u.s**2, 0.002 * u.km**3 / u.s**2]
+    calls = []
+
+    def sources(time):
+        calls.append(time)
+        return [sun, moon]
+
+    monkeypatch.setattr(tide, "_get_bodies", sources)
+    station = (epochs, 90 * u.deg, [[0], [90]] * u.deg, 2 * u.m)
+    displacement = tide.displacement(*station, 10 * u.m / u.s**2, False)
+    assert len(calls) == 1
+    assert displacement.shape == (3, 2, 2)
+    # A quarter turn moves the same negative projection from north to east.
+    expected = np.array([[-0.6, 0], [0, -0.6], [0, 0]])[..., None] / [1, 8]
+    assert_allclose(displacement.value, expected, rtol=1e-14, atol=1e-15)
+    assert np.all(tide.potential_lon_derivative(*station).value == 0)
+    assert_allclose(tide.gradient(*station).value, [[3, 0.375]] * 2, rtol=1e-14)
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        (["zonal"], 0.25),
+        (["sectorial"], 0.75),
+        (["tesseral"], 0),
+        (["sectorial", "zonal"], 1),
+        (["sectorial", "sectorial"], 0.75),
+        ([], 0),
+    ],
+)
+def test_equatorial_orders(monkeypatch, parts, expected):
+    tide = LaplaceTidalEquation(bodies=["moon"], parts=parts)
+    moon = ITRS(SphericalRepresentation(0 * u.deg, 0 * u.deg, 100 * u.m))
+    monkeypatch.setattr(tide, "_get_bodies", lambda time: [moon])
+    tide.bodies_gm = [1e6 * u.m**3 / u.s**2]
+    # At zero separation the zonal share is P2(0)² and the tesseral vanishes.
+    value = tide.potential(Time("2020-01-01"), 0 * u.deg, 0 * u.deg, 1 * u.m)
+    assert value.value == expected
+
+
+def test_paired_missing_samples(monkeypatch):
+    tide = LaplaceTidalEquation(bodies=["moon"])
+    epoch = Time(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"])
+    epoch[1] = np.ma.masked
+    lat = Masked([0.0, 0.0, 999.0, np.nan] * u.deg, mask=[0, 0, 1, 0])
+    moon = ITRS(SphericalRepresentation(0 * u.deg, 0 * u.deg, 100 * u.m))
+    monkeypatch.setattr(tide, "_get_bodies", lambda time: [moon])
+    tide.bodies_gm = [1e6 * u.m**3 / u.s**2]
+
+    result = tide.displacement(
+        epoch, lat=lat, lon=0 * u.deg, r=1 * u.m, gravity=10 * u.m / u.s**2
+    )
+
+    assert result.shape == (3, 4)
+    np.testing.assert_array_equal(result.mask, [[False, True, True, False]] * 3)
+    assert np.isnan(result[:, 3]).all()
+    # At the sublunar point V = 1 m²/s². Only h V/g remains.
+    assert_allclose(result[:, 0].value, [0, 0, 0.06078], rtol=2e-15)
+
+
+def test_repeated_source_and_reference_gravity_array(monkeypatch):
+    tide = LaplaceTidalEquation(bodies=["moon", "moon"])
+    moon = ITRS(SphericalRepresentation(0 * u.deg, 0 * u.deg, 100 * u.m))
+    monkeypatch.setattr(tide, "_get_bodies", lambda time: [moon, moon])
+    tide.bodies_gm = np.array([1e6, 2e6]) * u.m**3 / u.s**2
+    station = (Time("2020-01-01"), 0 * u.deg, 0 * u.deg, 1 * u.m)
+    gravity = [10, 12] * u.m / u.s**2
+
+    displacement = tide.displacement(*station, gravity=gravity, elastic=False)
+
+    # The two sources give an equilibrium displacement of (1 + 2)/g metres.
+    assert_allclose(displacement.value, [[0, 0], [0, 0], [0.3, 0.25]], rtol=2e-15)
+    tide.parts = []
+    np.testing.assert_array_equal(tide.displacement(*station, gravity).value, 0)
+
+
+def test_latitude_factors_affect_only_the_selected_response(monkeypatch):
+    lat = Masked([0.0, 10.0, np.nan] * u.deg, mask=[False, True, False])
+    love = {
+        "h": iers2010.h2_love_number(lat),
+        "l": iers2010.l2_shida_number(lat),
+        "k": 0.3,
+    }
+    tide = LaplaceTidalEquation(bodies=["moon"], love=love)
+    moon = ITRS(SphericalRepresentation(0 * u.deg, 0 * u.deg, 100 * u.m))
+    monkeypatch.setattr(tide, "_get_bodies", lambda time: [moon])
+    tide.bodies_gm = [1e6 * u.m**3 / u.s**2]
+    station = (Time("2020-01-01"), 0 * u.deg, 0 * u.deg, 1 * u.m)
+
+    displacement = tide.displacement(*station, 10 * u.m / u.s**2)
+
+    np.testing.assert_array_equal(displacement.mask, [[False, True, False]] * 3)
+    assert np.isnan(displacement[:, 2]).all()
+    assert_allclose(displacement[:, 0].value, [0, 0, 0.06081], rtol=2e-15)
+    assert tide.geoidal_height(*station).shape == ()
+    assert tide.gravity(*station).shape == ()
+
+
+def test_empty_selection_and_poles_in_equivalent_units(monkeypatch):
+    tide = LaplaceTidalEquation(bodies=["moon"])
+    moon = ITRS(SphericalRepresentation(0 * u.deg, 0 * u.deg, 100 * u.m))
+    monkeypatch.setattr(tide, "_get_bodies", lambda time: [moon])
+    epoch = Time("2020-01-01")
+    station = (epoch, [] * u.deg, 20 * u.deg, 1 * u.m)
+    assert tide.potential(*station).shape == (0,)
+    assert tide.displacement(*station).shape == (3, 0)
+
+    for lat in (np.array([90, -90], dtype=np.float32) * u.deg, 100 * u.Unit("0.9 deg")):
+        value = tide.potential_lon_derivative(epoch, lat, 20 * u.deg, 1 * u.m)
+        np.testing.assert_array_equal(value.value, 0)

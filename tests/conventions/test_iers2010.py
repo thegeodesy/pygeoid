@@ -193,3 +193,29 @@ def test_h2_love_number():
     np.testing.assert_almost_equal(
         iers2010.h2_love_number(lat=90 * u.deg).value, iers2010.h2.value - 0.0006, 4
     )
+
+
+def test_degree_two_latitude_arrays():
+    assert iers2010.h2_love_number() is iers2010.h2
+    assert iers2010.l2_shida_number() is iers2010.l2
+    latitude = np.array([[-np.pi / 2, 0, np.pi / 2]]) * u.rad
+    # P2 is 1 at both poles and -1/2 at the equator. Allow binary64 rounding.
+    for function, expected in [
+        (iers2010.h2_love_number, [[0.6072, 0.6081, 0.6072]]),
+        (iers2010.l2_shida_number, [[0.0849, 0.0846, 0.0849]]),
+    ]:
+        result = function(latitude)
+        assert result.unit == u.one
+        np.testing.assert_allclose(result.value, expected, rtol=1e-15)
+
+
+@pytest.mark.parametrize("number", [iers2010.h2_love_number, iers2010.l2_shida_number])
+def test_latitude_conventions_and_missing_values(number):
+    angles = Masked([30.0, 0.0, np.nan] * u.deg, mask=[False, True, False])
+    result = number(angles)
+
+    np.testing.assert_array_equal(result.mask, [False, True, False])
+    assert np.isnan(result[2])
+    # 30° and 150° have the same sine. Allow rounding of the angular conversion.
+    for value in (np.pi / 6, 150 * u.deg):
+        np.testing.assert_allclose(number(value).value, result[0].value, rtol=1e-15)
