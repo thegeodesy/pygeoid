@@ -7,6 +7,7 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.optimize import root
 from thegeodesy import u
+from thegeodesy.analysis import RankError
 from thegeodesy.data import ObservationVector
 from thegeodesy.fields import FieldSites
 from thegeodesy.geometry import Ellipsoid, Position, Site
@@ -165,6 +166,42 @@ def test_shared_background_does_not_hide_small_reading_errors():
         rtol=2e-14,
         atol=0,
     )
+
+
+def test_huber_rejects_a_zero_numerically_indistinguishable_from_the_monopole():
+    # At a common radius both the monopole and an additive zero have
+    # constant response. A 10⁸ ratio to the reading noise leaves the
+    # Gaussian penalty too small to resolve that direction in binary64.
+    zero = Quantity(0 * u.uGal, uncertainty=1)
+    training = block(
+        {"E": site("E", 0), "M": site("M", 45), "N": site("N", 90)},
+        Quantity([-4, 8, 20] * u.uGal, uncertainty=1e-8) + zero,
+    )
+
+    with pytest.raises(RankError):
+        fit(
+            training,
+            huber_groups={"N": 1, "E": 2, "M": 3},
+            shared_sources=tuple(zero.responses),
+        )
+
+
+def test_labelled_holdout_still_requires_sites_and_observation_rows():
+    training = block(
+        {"E": site("E", 0), "N": site("N", 90)},
+        Quantity([-4, 20] * u.uGal, uncertainty=1),
+    )
+    check = block({"M": site("M", 45)}, Quantity([9] * u.uGal, uncertainty=1))
+    result = fit(training, huber_groups={"N": 1, "E": 2})
+
+    # IDs alone cannot establish independence from the training sites.
+    with pytest.raises(ValueError, match="held-out gravity or potential"):
+        result.prediction_errors(check.observations, background=0 * u.uGal)
+
+    errors = result.prediction_errors(check, background=0 * u.uGal)
+    # Midlatitude bisects the two P₂ values, so 9 - (-4 + 20) / 2 = 1 µGal.
+    # Allow for rounding in the two-row solve and spherical coordinates.
+    assert_allclose(errors.values.nominal.m_as(u.uGal), [1], atol=2e-14, rtol=0)
 
 
 def test_joint_order_and_signed_calibration_offsets():
