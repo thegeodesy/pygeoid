@@ -6,8 +6,7 @@ from dataclasses import field as component
 import numpy as np
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
-from thegeodesy.gravity import GRS80, LevelEllipsoid, normal_gravity, vertical_gradient
-from thegeodesy.metrology import QuantityState
+from thegeodesy.gravity import GRS80, LevelEllipsoid, normal_gravity
 
 from pygeoid.models import GravitySurvey
 
@@ -116,35 +115,17 @@ class NormalGravityReduction:
         ):
             raise ValueError("Specify a comparison compatible with the height kind")
 
-        height = self.survey.height.values
-        linear = self.law == "linear"
+        g = self.survey.gravity
+        unit = g.values.original_unit
         normal = normal_gravity(
             self.survey.latitude,
-            ellipsoidal_height=height.nominal if linear else height,
+            ellipsoidal_height=self.survey.height.values,
             field=self.field,
             law=self.law,
+            unit=unit,
         )
         if np.any(normal.nominal.magnitude <= 0):
             raise ValueError("The selected law gives nonpositive normal gravity")
-
-        # Use the basis before any display conversion.
-        g = self.survey.gravity
-        state = QuantityState.capture(g.values)
-        unit = (state.origin or state).nominal.units
-        normal = normal.to(unit)
-        if linear:
-            # Propagate the fixed gradient in the measurement basis.
-            # Dividing by the SI scale gives exactly the conventional
-            # 0.3086 in mGal/m. Scaling a completed response can leave a
-            # spurious unknown, even for identical height corrections.
-            gradient = vertical_gradient(
-                self.survey.latitude.nominal,
-                ellipsoidal_height=height.nominal,
-                field=self.field,
-                law=self.law,
-            )
-            rate = gradient.m_as(u.s**-2) / (1 * unit / u.m).m_as(u.s**-2)
-            normal = normal + (height - height.nominal) * (rate * unit / u.m)
 
         change = -normal
         residual = (g.values.to(unit) + change).to(u.mGal)
