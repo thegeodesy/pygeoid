@@ -661,9 +661,66 @@ def test_tied_moving_mark_preserves_motion_once_and_tie_error(tmp_path):
     )
 
 
+def test_ties_follow_their_segments_across_a_gap(tmp_path):
+    data = moving_visit()
+    mark = data["marks"]["A"]
+    point = data["samples"]["A"]
+    (segment,) = mark["history"].segments
+    (tie,) = mark["ties"]
+    t = segment.start
+    day = Interval(86400 * 10**9)
+    first = replace(segment, end=t + day)
+    second = replace(segment, start=t + day + day)
+    mark["history"] = StationHistory([first, second])
+
+    # The second survey measured bolt minus pillar. Construct the archived
+    # pillar coordinates independently at the original coordinate epoch.
+    measured = replace(
+        tie,
+        start="pillar",
+        end="A-bolt",
+        epoch=second.start + day,
+        delta=Quantity([-3, 0, 0] * u.m, uncertainty=[0.02, 0, 0]),
+    )
+    mark["ties"] = (tie, measured.reversed())
+    p = segment.site.position
+    pillar = Site("pillar", replace(p, xyz=p.xyz - measured.delta))
+    point["history"] = StationHistory(
+        [
+            replace(first, site=point["history"].segments[0].site),
+            replace(second, site=pillar),
+        ]
+    )
+    data["evidence"]["A"]["report"] = locate(point)
+    save_record(tmp_path / "valid", data)
+
+    xyz = read(tmp_path / "valid").sites.xyz
+    # 6 370 999 m + 3 m + 0.125 m of motion + 1 m reporting height.
+    assert_allclose(
+        xyz.nominal.m_as(u.m).ravel(), [6371003.125, 0, 0], rtol=0, atol=1e-9
+    )
+    assert_allclose(xyz.uncertainty.std.m_as(u.m).ravel(), [0.02, 0, 0], rtol=1e-14)
+
+    mark["ties"] = (replace(tie, epoch=first.end), measured.reversed())
+    save_record(tmp_path / "gap", data)
+    with pytest.raises(ValueError, match="segment"):
+        read(tmp_path / "gap")
+
+
 @pytest.mark.parametrize(
     "error",
-    ["marks", "tie", "response", "epoch", "height", "segment", "station", "report"],
+    [
+        "marks",
+        "tie",
+        "response",
+        "epoch",
+        "scale",
+        "frame",
+        "height",
+        "segment",
+        "station",
+        "report",
+    ],
 )
 def test_reject_altered_occupation_geometry(tmp_path, error):
     data = moving_visit()
@@ -678,6 +735,10 @@ def test_reject_altered_occupation_geometry(tmp_path, error):
         original["ties"] = (replace(tie, delta=reversed_error),)
     elif error == "epoch":
         original["ties"] = (replace(tie, epoch=original["history"].segments[0].end),)
+    elif error == "scale":
+        original["ties"] = (replace(tie, epoch=tie.epoch.to_scale("tai")),)
+    elif error == "frame":
+        original["ties"] = (replace(tie, frame="other"),)
     elif error == "segment":
         original["ties"] = (tie, tie)
     elif error == "height":

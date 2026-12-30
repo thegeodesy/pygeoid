@@ -212,6 +212,28 @@ def test_gravity_and_background_share_a_source():
         fit(data, ObservationVector(tuple("CBA"), noise))
 
 
+def test_both_design_gains_propagate_the_equatorial_radius(monkeypatch):
+    height = Quantity(0 * u.m, uncertainty=1)
+    sites = FieldSites(
+        {"A": point(0, height + R * u.m), "B": point(30), "C": point(60)}
+    )
+
+    def select_first_site(self, column):
+        # Send each column's first entry to its own coefficient so that
+        # either a swapped column or a missing response changes the result.
+        gain = np.zeros_like(self.gain)
+        gain[column, 0] = 1
+        return gain
+
+    monkeypatch.setattr(analysis.LinearSensitivity, "design_gain", select_first_site)
+    result = fit(observations(sites=sites))
+
+    # At the equator the columns are (R/r)² and −(R/r)⁴/2. At r = R,
+    # the derivatives are −2/R and +2/R. The height variance is 1 m².
+    actual = result.coefficients.covariance(height).m_as(u.uGal * u.m)
+    assert_allclose(actual, [-2 / R, 2 / R], rtol=2e-14, atol=0)
+
+
 def test_position_sensitivity_with_nonzero_residuals_and_a_shared_target():
     # One scalar affects the first site, its gravity and the prediction point.
     h = Quantity(0 * u.m, uncertainty=1)
@@ -244,6 +266,14 @@ def test_position_sensitivity_with_nonzero_residuals_and_a_shared_target():
     assert_allclose(actual, expected, rtol=2e-8, atol=5e-15)
 
 
+def test_unrepresentable_design_sensitivity():
+    # A synthetic uncertainty below sqrt(tiny) gives a subnormal formal
+    # variance. Refuse the derivative even though the fitted values are zero.
+    data = observations(Quantity([0, 0, 0] * u.uGal, uncertainty=1e-154))
+    with pytest.raises(FloatingPointError, match="variance underflow"):
+        fit(data)
+
+
 def test_uncertainty_and_geometry_guards():
     with pytest.raises(ValueError, match="Unresolved"):
         fit(observations(Quantity([1, 2, 3] * u.uGal)))
@@ -254,12 +284,29 @@ def test_uncertainty_and_geometry_guards():
     with pytest.raises(ValueError, match="rank"):
         fit(observations(sites=FieldSites({k: point(30) for k in "ABC"})))
     data = observations()
+    with pytest.raises(ValueError, match="labelled"):
+        fit(data, background=np.zeros(3) * u.uGal)
     with pytest.raises(ValueError, match="body"):
         fit_two_mode_gravity(data, body="Moon", radius=R * u.m, background=0 * u.uGal)
     with pytest.raises(ValueError, match="radius"):
         fit_two_mode_gravity(data, body="Earth", radius=0 * u.m, background=0 * u.uGal)
     with pytest.raises(ValueError, match="frame"):
         fit(data).predict(FieldSites({"other": point(45, frame="G")}))
+
+
+def test_huber_sensitivity_requires_unambiguous_groups_and_sources():
+    shared = Quantity(0 * u.uGal, uncertainty=2)
+    data = observations(Quantity([-4, 2, 14] * u.uGal, uncertainty=1) + shared)
+    groups = {"A": 0, "B": 1, "C": 2}
+    model = dict(body="Earth", radius=R * u.m, background=0 * u.uGal)
+
+    # True compares equal to group 1 and would silently join two rows.
+    with pytest.raises(ValueError, match="group name"):
+        fit_two_mode_gravity(data, **model, huber_groups={**groups, "C": True})
+    with pytest.raises(TypeError, match="ordered sequence"):
+        fit_two_mode_gravity(
+            data, **model, huber_groups=groups, shared_sources=set(shared.responses)
+        )
 
 
 def test_correlated_ties_cannot_resolve_an_ulp_in_radius():
