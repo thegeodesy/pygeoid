@@ -1,7 +1,7 @@
 """Inner-zone planar point and rectangular cell weights."""
 
 import numpy as np
-from thegeodesy import u
+from thegeodesy import numerics, u
 
 from ._kernels import _values
 
@@ -13,36 +13,6 @@ _SCALE = {
     "tidal-displacement": np.sqrt(2),
     "gravity-otl": -0.5,
 }
-
-
-def _edge(a, b, offset, width):
-    """Integrate 1/r along an edge. Omit a singular zero-flux edge."""
-    d = np.abs(offset)
-    crosses = (a <= 0) & (b >= 0)
-    # On a single side of the axis subtract the logarithms with log1p.
-    # Across it, use asinh to avoid cancellation at small offset.
-    ra, rb = np.hypot(a, d), np.hypot(b, d)
-    near, far = np.minimum(abs(a), abs(b)), np.maximum(abs(a), abs(b))
-    diff = width * (1 + (far + near) / (ra + rb))
-    side = np.log1p(diff / np.where(crosses, 1, near + np.minimum(ra, rb)))
-    divisor = np.where((d == 0) | ~crosses, 1, d)
-    cross = np.arcsinh(b / divisor) - np.arcsinh(a / divisor)
-    return np.where(crosses, np.where(d == 0, 0, cross), side), ra, rb
-
-
-def _edges(x, y, dx, dy):
-    """Return the flux and derivative integrals for two parallel edges."""
-    a, b = x - dx / 2, x + dx / 2
-    low, ac, bc = _edge(a, b, y - dy / 2, dx)
-    high, ad, bd = _edge(a, b, y + dy / 2, dx)
-    # An edge integral is 2 atanh(dx / (ra + rb)). Use the difference
-    # identity away from the singularity to avoid subtracting close values.
-    sc, sd = ac + bc, ad + bd
-    stable = dx < 0.75 * np.minimum(sc, sd)
-    change = -2 * y * dy * (1 / (ac + ad) + 1 / (bc + bd))
-    ratio = np.divide(dx * change, sc * sd - dx**2, where=stable, out=np.zeros_like(x))
-    delta = np.where(stable, 2 * np.arctanh(ratio), high - low)
-    return dy * (low + high) / 2 + y * delta, delta
 
 
 def planar_kernel(east, north, *, kernel="stokes", cell=None):
@@ -75,51 +45,39 @@ def planar_kernel(east, north, *, kernel="stokes", cell=None):
         For invalid units, kernel or cell, a coincident point or a
         component cell containing or touching the origin.
 
+    FloatingPointError
+        If the geometric calculation overflows or underflows float64.
+
     Notes
     -----
     With :math:`r=\sqrt{x^2+y^2}`, scalar weights are :math:`c/r`
     for :math:`c=2,2,2,6,\sqrt{2},-1/2` in the order given above.
-    The component weights are :math:`-2(y,x)/r^3`. Integrate the flux
-    of :math:`(x,y)/r` or the derivatives of :math:`2/r` along the
-    boundary and divide by area. This is a local planar approximation
-    for nearby cells. Parallel edges use an inverse hyperbolic tangent
-    difference away from the singularity.
+    The source gradient of :math:`1/r` gives the north and east
+    weights :math:`-2(y,x)/r^3` after reordering and scaling.
+    ``thegeodesy.numerics.planar_kernel`` evaluates the geometry,
+    including the finite central cell mean of :math:`1/r`.
+    This planar approximation applies to nearby cells.
 
     References
     ----------
     Hirt C et al. (2011). J Geod 85, 519–538, Sects. 4.1, 4.3 and 4.7.
     doi:10.1007/s00190-011-0451-5.
+
+    Examples
+    --------
+    >>> from pygeoid.bvp import planar_kernel
+    >>> from thegeodesy import u
+    >>> float(planar_kernel(300 * u.cm, 4 * u.m).m_as(u.m**-1))
+    0.4
     """
-    x, y = np.broadcast_arrays(_values(east, u.m), _values(north, u.m))
-    components = kernel in ("vening-meinesz", "inverse-vening-meinesz")
-    if not components and kernel not in _SCALE:
+    x, y = _values(east, u.m), _values(north, u.m)
+    lengths = None if cell is None else _values(cell, u.m)
+
+    if kernel in ("vening-meinesz", "inverse-vening-meinesz"):
+        gx, gy = numerics.planar_kernel(x, y, kernel="gradient", cell=lengths)
+        return 2 * gy / u.m**2, 2 * gx / u.m**2
+    if kernel not in _SCALE:
         raise ValueError("Unknown planar kernel")
-    if cell is None:
-        r = np.hypot(x, y)
-        if np.any(r == 0):
-            raise ValueError("Coincident point")
-        if components:
-            return -2 * y / r**3 / u.m**2, -2 * x / r**3 / u.m**2
-        return _SCALE[kernel] / r / u.m
 
-    lengths = _values(cell, u.m)
-    if lengths.shape != (2,) or np.any(lengths <= 0):
-        raise ValueError("Supply two positive cell lengths")
-    dx, dy = lengths
-    x1, x2 = x - dx / 2, x + dx / 2
-    y1, y2 = y - dy / 2, y + dy / 2
-    if np.any((x1 == x2) | (y1 == y2)):
-        raise ValueError("Cannot resolve cell edges")
-    # Allow for round-off in the conversion of a touching boundary.
-    if components and np.any(
-        (abs(x) <= dx / 2 + 2 * np.spacing(dx))
-        & (abs(y) <= dy / 2 + 2 * np.spacing(dy))
-    ):
-        raise ValueError("A component cell must exclude the origin")
-
-    horizontal, gy = _edges(x, y, dx, dy)
-    vertical, gx = _edges(y, x, dy, dx)
-    area = dx * dy
-    if components:
-        return 2 * gy / area / u.m**2, 2 * gx / area / u.m**2
-    return _SCALE[kernel] * (horizontal + vertical) / area / u.m
+    weight = numerics.planar_kernel(x, y, kernel="inverse_distance", cell=lengths)
+    return _SCALE[kernel] * weight / u.m

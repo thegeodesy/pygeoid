@@ -138,3 +138,52 @@ def test_resolved_antipodal_area():
     psi = np.pi - 1e-14
     expected = (1 + 3 * np.log(2)) * (np.pi - psi) ** 2 / 2
     np.testing.assert_allclose(Qn(psi * u.rad, 0)[0], expected, rtol=3e-15)
+
+
+@pytest.mark.parametrize(
+    "method, options",
+    [("paul", {}), ("numerical", {}), ("numerical", {"epsrel": 1e-10})],
+)
+def test_paul_antipodal_width(method, options):
+    psi = np.nextafter(np.pi, 0)
+    # P_n(-1) = (-1)^n. Relative corrections are O((pi-psi)^2),
+    # below round-off here. Allow a few ulps for quadrature.
+    area = (np.pi - psi) ** 2 / 2
+    expected = area * np.array([[1, -1, 1], [-1, 1, -1]])
+
+    result = paul_coefficients(psi * u.rad, 1, 2, method=method, **options)
+
+    np.testing.assert_allclose(result, expected, atol=0, rtol=3e-15)
+
+
+def test_paul_omitted_cap():
+    psi = 1e-12
+    # All products tend to +1 at coincidence, so even and odd
+    # off-diagonal entries both lose the cap area to round-off accuracy.
+    result = paul_coefficients(psi * u.rad, 2, 0)
+
+    np.testing.assert_allclose(result[1:, 0], -(psi**2) / 2, atol=0, rtol=3e-15)
+
+
+def test_quadrature_breakpoints(monkeypatch):
+    from pygeoid.bvp import _truncation
+
+    # Smooth integrals alone cannot detect a misplaced breakpoint.
+    calls = []
+
+    def record_points(provider):
+        def integrate(*args, **kwargs):
+            calls.append(kwargs["points"])
+            return provider(*args, **kwargs)
+
+        return integrate
+
+    for name in ("legendre_moments", "legendre_product_integrals"):
+        monkeypatch.setattr(
+            _truncation, name, record_points(getattr(_truncation, name))
+        )
+
+    Qn(2 * u.rad, 2, method="numerical", points=[2.5])
+    paul_coefficients(2 * u.rad, 2, method="numerical", points=[-0.75])
+
+    np.testing.assert_array_equal(calls, [[np.pi - 2.5], [0.25]])

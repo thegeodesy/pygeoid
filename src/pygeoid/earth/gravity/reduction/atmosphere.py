@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 import numpy as np
 from astropy.utils.masked import Masked as _Masked
+from thegeodesy import earth as _earth
 from thegeodesy import gravity as _gravity
 from thegeodesy import u as _shared
 
@@ -14,73 +15,80 @@ from pygeoid.reductions._atmosphere import _grs80_mgal, _pz90_mgal, _wenzel_mgal
 
 @u.quantity_input
 def ussa76_density(alt_arr: u.km = 0.0 * u.km) -> u.kg / u.m**3:
-    """Return atmospheric density from USSA76 model.
-
-    Refer to the following document (2 doc codes) for details of this model:
-        NOAA-S/T 76-1562
-        NASA-TM-X-74335
-
-    All assumptions are the same as those in the source documents.
-
-    Derived from: https://github.com/mattljc/atmosphere-py
+    r"""Return air density from the lower U.S. Standard Atmosphere, 1976.
 
     Parameters
     ----------
-    alt_arr : ~pygeoid.conventions.units.Quantity
-        Altitude above sea level.
+    alt_arr : ~pygeoid.conventions.units.Quantity, optional
+        Geopotential height above mean sea level, as a scalar or array
+        of lengths. The default is sea level. The supplied height enters
+        the layer equations directly, without a geometric conversion.
 
+    Returns
+    -------
+    ~pygeoid.conventions.units.Quantity
+        Density in kg/m³. Scalar inputs give a one-element array.
+        Arrays retain their shape. Masked heights remain masked and
+        missing values propagate as NaN.
+
+    Raises
+    ------
+    ValueError
+        If any height exceeds 84,852 m.
+
+    Notes
+    -----
+    The lower model spans -5,000 to 84,852 m [USSA76]_. PyGeoid uses the
+    printed base pressures, so density can jump slightly just above a
+    layer boundary. The lower layer supplies the boundary value.
+    Below -5,000 m the historical extrapolation continues the first
+    layer with :math:`T = 288.15 - 0.0065 H` in kelvin for H in metres.
+    Hydrostatic balance and the gas law give
+    :math:`\rho \propto T^{g_0 M_0/(0.0065 R^*)-1}`.
+    These extrapolated values lie outside the standard.
+
+    References
+    ----------
+    .. [USSA76] NOAA, NASA and USAF (1976). U.S. Standard Atmosphere, 1976.
+       NOAA-S/T 76-1562, NASA-TM-X-74335, equations (23), (33a), (33b)
+       and (42), Table I. https://ntrs.nasa.gov/citations/19770009539
+
+    The original PyGeoid implementation was derived from
+    https://github.com/mattljc/atmosphere-py.
+
+    Examples
+    --------
+    >>> from pygeoid.conventions import units as u
+    >>> from pygeoid.earth.gravity.reduction.atmosphere import ussa76_density
+    >>> ussa76_density([0, 11] * u.km).value.round(5).tolist()
+    [1.225, 0.36392]
     """
-    # Constants
-    g0 = 9.80665 * u.m / u.s**2
-    Rstar = 8.31432e3 * u.newton * u.m / u.kilomole / u.K
+    if alt_arr.dtype.kind not in "iuf":
+        raise ValueError("Expected real geopotential heights")
+    # Promote before converting units to avoid overflow in float16 and
+    # to keep rounding in kilometre inputs from changing the layer.
+    altitude = alt_arr.astype(np.result_type(alt_arr.dtype, np.float64), copy=False)
+    heights = np.atleast_1d(altitude.to_value(u.m))
+    mask = getattr(heights, "mask", None)
+    if mask is not None:
+        heights = heights.filled(0)
+    if np.any(heights > 84852):
+        raise ValueError("Geopotential height exceeds 84852 m")
 
-    # Model Parameters
-    altitude_max = 84852 * u.m
-    base_alt = np.array([0.0, 11.0, 20.0, 32.0, 47.0, 51.0, 71.0]) * u.km
-    base_lapse = np.array([-6.5, 0.0, 1.0, 2.8, 0.0, -2.8, -2.0]) * u.K / u.km
-    base_temp = (
-        np.array([288.15, 216.65, 216.650, 228.650, 270.650, 270.650, 214.650]) * u.K
-    )
-    base_press = (
-        np.array([1.01325e3, 2.2632e2, 5.4748e1, 8.6801, 1.1090, 6.6938e-1, 3.9564e-2])
-        * u.mbar
-    )
-    M0 = 28.9644 * u.kg / u.kilomole
+    # Preserve missing values and the legacy extension below the model.
+    missing = np.isnan(heights) | np.isneginf(heights)
+    below = (heights < -5000) & ~missing
+    bounded = np.where(missing, 0, np.maximum(heights, -5000))
+    density = _earth.ussa76_density(bounded * _shared.m, tabulated_pressure=True)
+    values = density.m_as(_shared.kg / _shared.m**3)
+    if np.any(below):
+        exponent = 9.80665 * 28.9644 / (0.0065 * 8314.32) - 1
+        ratio = (288.15 - 0.0065 * heights[below]) / 320.65
+        values[below] *= ratio**exponent
 
-    # Initialize Outputs
-    alt_arr = np.atleast_1d(alt_arr)
-    dens_arr = np.zeros(alt_arr.size) * u.kg / u.m**3
-
-    for idx in range(alt_arr.size):
-        alt = alt_arr[idx]
-        if alt > altitude_max:
-            msg = f"Altitude exceeds the model: h > hmax = {altitude_max} m"
-            raise ValueError(msg)
-
-        # Figure out base height
-        if alt <= 0.0:
-            base_idx = 0
-        elif alt > base_alt[-1]:
-            base_idx = len(base_alt) - 1
-        else:
-            base_idx = np.searchsorted(base_alt, alt, side="left") - 1
-
-        alt_base = base_alt[base_idx]
-        temp_base = base_temp[base_idx]
-        lapse_base = base_lapse[base_idx]
-        press_base = base_press[base_idx]
-
-        temp = temp_base + lapse_base * (alt_arr[idx] - alt_base)
-        if lapse_base == 0.0:
-            press = press_base * np.exp(
-                -g0 * M0 * (alt_arr[idx] - alt_base) / Rstar / temp_base
-            )
-        else:
-            press = press_base * (temp_base / temp) ** (g0 * M0 / Rstar / lapse_base)
-
-        dens_arr[idx] = press * M0 / Rstar / temp
-
-    return dens_arr
+    values[missing] = np.nan
+    result = values * u.kg / u.m**3
+    return result if mask is None else _Masked(result, mask=mask)
 
 
 @u.quantity_input
