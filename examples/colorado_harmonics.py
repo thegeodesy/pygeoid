@@ -20,9 +20,8 @@ import argparse
 import json
 from pathlib import Path
 
-import erfa
-import numpy as np
 from thegeodesy import __version__ as core_version
+from thegeodesy.geometry import geodetic_to_geocentric
 from thegeodesy.gravity import GRS80
 
 from pygeoid import __version__, u
@@ -43,14 +42,13 @@ INPUTS = (
 
 
 def _coordinates(survey, indices):
-    lon = survey.longitude.nominal.m_as(u.rad)[indices]
-    lat = survey.latitude.nominal.m_as(u.rad)[indices]
-    height = survey.height.values.nominal.m_as(u.m)[indices]
-    x, y, z = erfa.gd2gce(
-        GRS80.a.m_as(u.m), GRS80.surface.flattening, lon, lat, height
-    ).T
-    rho = np.hypot(x, y)
-    return np.arctan2(z, rho) * u.rad, lon * u.rad, np.hypot(rho, z) * u.m
+    sites = geodetic_to_geocentric(
+        survey.latitude.nominal[indices],
+        survey.longitude.nominal[indices],
+        survey.height.values.nominal[indices],
+        ellipsoid=GRS80.surface,
+    )
+    return sites.latitude, sites.longitude, sites.radius
 
 
 def _series(model, sites):
