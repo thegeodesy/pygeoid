@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 
-import erfa
 import numpy as np
 from thegeodesy import u
+from thegeodesy.geometry import geocentric_to_geodetic
 from thegeodesy.gravity import (
     HarmonicField,
     LevelEllipsoid,
@@ -128,7 +128,13 @@ def harmonic_reduction(
     -----
     Subtract the normal monopole and even zonals through degree ten
     within the selected band, rescaled to the model GM and radius.
-    Centrifugal terms cancel. The spherical disturbance and anomaly are
+    Centrifugal terms cancel. Obtain geodetic latitude and height
+    relative to the reference ellipsoid with
+    `thegeodesy.geometry.geocentric_to_geodetic`. At high altitude this
+    refines the inverse when the initial solution fails to reproduce
+    the Cartesian position to round-off.
+
+    The spherical disturbance and anomaly are
     :math:`-T_r` and :math:`-T_r-2T/r`. Use the closed normal gravity
     magnitude :math:`\gamma` at the physical point for Bruns' approximation
     :math:`(T+U_0-W_0)/\gamma`. Project the negative disturbing gradient
@@ -184,18 +190,16 @@ def harmonic_reduction(
         block_size=block_size,
     )
 
-    # Rotational symmetry permits the inverse transformation at longitude zero.
-    phi = locations.latitude.m_as(u.rad)
-    r = locations.radius.m_as(u.m)
-    c = np.where(abs(phi) == np.pi / 2, 0.0, np.cos(phi))
-    xyz = np.stack([r * c, np.zeros_like(r), r * np.sin(phi)], axis=-1)
-    _, geodetic, h = erfa.gc2gde(
-        reference.a.m_as(u.m), reference.surface.flattening, xyz
+    site = geocentric_to_geodetic(
+        locations.latitude,
+        locations.longitude,
+        locations.radius,
+        ellipsoid=reference.surface,
     )
     gamma = normal_gravity(
-        geodetic * u.rad, ellipsoidal_height=h * u.m, field=reference
+        site.latitude, ellipsoidal_height=site.height, field=reference
     )
-    tilt = geodetic - phi
+    tilt = site.tilt.m_as(u.rad)
     north = np.cos(tilt) * disturbing.north - np.sin(tilt) * disturbing.outward
     return HarmonicReduction(
         total,

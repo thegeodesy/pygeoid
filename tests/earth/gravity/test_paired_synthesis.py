@@ -5,7 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from thegeodesy import u
-from thegeodesy.gravity import GRS80
+from thegeodesy.geometry import Ellipsoid
+from thegeodesy.gravity import GRS80, LevelEllipsoid, normal_gravity
 from thegeodesy.numerics import Harmonics
 
 from pygeoid.models import GravityModel, evaluate_model
@@ -111,8 +112,65 @@ def test_height_anomaly_preserves_singleton_axes(lat):
     np.testing.assert_array_equal(height.magnitude, explicit.magnitude)
 
 
+def test_normal_gravity_and_tilt_at_known_geodetic_heights():
+    # Construct the sites directly from the ellipsoid normal. At satellite
+    # height an unrefined inverse can miss the latitude by about 2e-11 rad.
+    phi, h = np.broadcast_arrays(np.deg2rad([[-45], [40]]), [0, 8000, 35_786_000])
+    n = GRS80.a.m_as(u.m) / np.sqrt(1 - GRS80.e2 * np.sin(phi) ** 2)
+    rho = (n + h) * np.cos(phi)
+    z = (n * (1 - GRS80.e2) + h) * np.sin(phi)
+    r = np.hypot(rho, z)
+    gamma = normal_gravity(phi * u.rad, ellipsoidal_height=h * u.m, field=GRS80)
+
+    delta = 2.0**-16
+    field = replace(
+        model(), gm=GRS80.gm, radius=GRS80.a, coefficients=Harmonics([1 + delta], [0])
+    )
+    result = harmonic_reduction(
+        field, np.arctan2(z, rho) * u.rad, 17 * u.deg, r * u.m, reference=GRS80
+    )
+
+    # A monopole has only a radial derivative. Its north deflection
+    # divided by the relative inward disturbance is -sin(phi - psi).
+    # Allow a few dozen binary64 rounding steps in the inverse and projection.
+    scale = (delta * GRS80.gm / (r * u.m) ** 2 / gamma).m_as(u.dimensionless)
+    sine = GRS80.e2 * n * np.sin(phi) * np.cos(phi) / r
+    np.testing.assert_allclose(
+        result.normal.m_as(gamma.units), gamma.magnitude, rtol=2e-14
+    )
+    np.testing.assert_allclose(
+        result.north_deflection.m_as(u.rad) / scale, -sine, rtol=0, atol=1e-14
+    )
+
+
+def test_equal_radii_on_a_nonrotating_lunar_sphere():
+    sphere = LevelEllipsoid(
+        Ellipsoid("sphere", "Moon", 1738 * u.km, 0),
+        4.9e12 * u.m**3 / u.s**2,
+        0 * u.rad / u.s,
+    )
+    field = replace(
+        model(),
+        body="Moon",
+        gm=sphere.gm,
+        radius=sphere.a,
+        coefficients=Harmonics([1 + 2.0**-16], [0]),
+    )
+    radius = 1800 * u.km
+    result = harmonic_reduction(
+        field, [[-90], [37]] * u.deg, [0, 39, 123] * u.deg, radius, reference=sphere
+    )
+
+    # Latitude and the chosen polar meridian cannot affect GM/r².
+    # A radial disturbance has zero tilt on a sphere.
+    expected = (sphere.gm / radius**2).m_as(u.m / u.s**2)
+    assert result.normal.shape == (2, 3)
+    np.testing.assert_allclose(result.normal.m_as(u.m / u.s**2), expected, rtol=1e-15)
+    np.testing.assert_array_equal(result.deflection.magnitude, np.zeros((2, 3)))
+
+
 def test_normal_field_uses_physical_point_across_coordinate_surfaces():
-    from thegeodesy.geometry import Ellipsoid, Position
+    from thegeodesy.geometry import Position
     from thegeodesy.gravity import WGS84
     from thegeodesy.referencing import Epoch
 
