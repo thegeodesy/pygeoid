@@ -3,9 +3,8 @@
 from numbers import Integral
 
 import numpy as np
-import scipy.integrate as spi
-from scipy.special import roots_legendre
 from thegeodesy.numerics import legendre as _legendre
+from thegeodesy.numerics import legendre_moments, legendre_product_integrals
 
 from ._kernels import _angle, _stokes, _vening
 
@@ -60,21 +59,19 @@ def _qn_numerical(psi, degree, *, complement=False, **options):
 
     def integrand(x):
         angle = np.pi - x if reverse else x
-        return (_stokes(angle) * np.sin(x)) * _legendre(degree, np.cos(angle))
+        return _stokes(angle) * np.sin(x)
+
+    def coordinate(x):
+        return -np.cos(x) if reverse else np.cos(x)
 
     start, stop = (0, psi) if complement else (psi, np.pi)
     if reverse:
         start, stop = 0, np.pi - psi
         if options.get("points") is not None:
             options["points"] = np.pi - np.asarray(options["points"])
-    options.setdefault("epsabs", 1e-11)
-    options.setdefault("epsrel", 1e-11)
-    result, _, info = spi.quad_vec(
-        integrand, start, stop, norm="max", full_output=True, **options
+    return legendre_moments(
+        degree, integrand, interval=(start, stop), coordinate=coordinate, **options
     )
-    if not info.success:
-        raise ArithmeticError(info.message)
-    return result
 
 
 def molodensky_truncation_coefficients(
@@ -132,7 +129,15 @@ def molodensky_truncation_coefficients(
     Hagiwara's recurrence uses closed forms for degrees zero and one.
     Within 0.01 radians of either endpoint use adaptive angular integration
     to avoid cancellation in the recurrence. The numerical method integrates
-    every degree directly.
+    every degree directly. The adaptive error estimate uses the maximum
+    norm across degrees.
+
+    Examples
+    --------
+    >>> from pygeoid.bvp import molodensky_truncation_coefficients
+    >>> from thegeodesy import u
+    >>> molodensky_truncation_coefficients(60 * u.deg, 1).round(4).tolist()
+    [-0.7611, -0.8543]
 
     References
     ----------
@@ -190,57 +195,6 @@ def molodensky_truncation_coefficients(
     return q
 
 
-def _rnk_tril_paul(r, t):
-    p = _legendre(max(r.shape) + 1, t)
-
-    r[0][0] = t + 1
-    r[1][1] = (t**3 + 1) / 3
-
-    n, k = np.tril_indices_from(r, -1)
-
-    # non-diagonal elements
-    def w(x):
-        return x * (x + 1) / (2 * x + 1)
-
-    w1 = w(n) * p[k] * (p[n + 1] - p[n - 1])
-    w2 = w(k) * p[n] * (p[k + 1] - p[k - 1])
-    r[n, k] = (w1 - w2) / ((n - k) * (n + k + 1))
-
-    # diagonal elements
-    for n in np.arange(2, r.shape[0] - 1):
-        w1 = (n + 1) * (2 * n - 1) / (n * (2 * n + 1))
-        w2 = (n - 1) / n
-        w3 = (2 * n - 1) / (2 * n + 1)
-        r[n, n] = w1 * r[n + 1, n - 1] - w2 * r[n, n - 2] + w3 * r[n - 1, n - 1]
-    return r
-
-
-def _rnk_tril_num(r, half, **kwargs):
-    degree = len(r) - 1
-    if kwargs:
-        # Retain adaptive integration when callers provide quadrature options.
-        def integrand(z, i, j):
-            p = _legendre(i, z - 1)
-            return p[i] * p[j]
-
-        if kwargs.get("points") is not None:
-            kwargs["points"] = np.asarray(kwargs["points"]) + 1
-        kwargs.setdefault("limit", 1000)
-        for i, j in zip(*np.tril_indices_from(r), strict=True):
-            result = spi.quad(
-                integrand, 0, 2 * half, args=(i, j), full_output=True, **kwargs
-            )
-            if len(result) > 3:
-                raise ArithmeticError(result[3])
-            r[i, j] = result[0]
-        return r
-
-    # Integrate all polynomial products on the same transformed nodes.
-    nodes, weights = roots_legendre(degree + 1)
-    p = _legendre(degree, half * (nodes + 1) - 1)
-    return np.tril((p * (half * weights)) @ p.T)
-
-
 def paul_coefficients(
     spherical_distance, n: int, k: int | None = None, method: str = "paul", **kwargs
 ) -> np.ndarray:
@@ -261,17 +215,20 @@ def paul_coefficients(
 
         * 'paul' uses Paul (1973) recurrence relations. Within 0.01 radians
           of an endpoint, integrate the smaller cap by Gauss–Legendre
-          quadrature, using parity and orthogonality for a complement.
+          quadrature, using orthogonality for a complement.
 
         * 'numerical' calculates coefficients by numerical integration.
 
         Default is 'paul'.
 
     **kwargs
-        For 'numerical', supplying epsabs, epsrel, limit or points calls
-        `scipy.integrate.quad` with breakpoints in cosine. Otherwise
-        Gauss–Legendre quadrature with max(n, k) + 2 nodes integrates
-        every polynomial product exactly up to rounding (NIST DLMF 3.5.20_1).
+        Without options, 'numerical' uses Gauss–Legendre quadrature.
+        Supplying epsabs, epsrel, limit or points selects adaptive integration.
+        Breakpoints are cosines of spherical distances. Both tolerances
+        default to 1.49e-8 and the subdivision limit to 1000. The adaptive
+        error estimate now uses the maximum norm of the whole matrix
+        instead of separate tests for each entry. Small entries may need
+        tighter tolerances.
 
     Returns
     -------
@@ -310,13 +267,19 @@ def paul_coefficients(
     - Paul MK (1973) A method of evaluating the truncation error
       coefficients for geoidal height. Bull Geodesique 110:413-425.
 
+    Examples
+    --------
+    >>> from pygeoid.bvp import paul_coefficients
+    >>> from thegeodesy import u
+    >>> paul_coefficients(60 * u.deg, 0, 1).round(3).tolist()
+    [[1.5, -0.375]]
+
     """
 
     if method not in ("paul", "numerical"):
         raise ValueError("Expected paul or numerical method")
     _validate_quadrature(kwargs)
     psi = _angle(spherical_distance, cap=True)
-    t = np.cos(psi)
     n = _degree(n)
     k = n if k is None else _degree(k)
     if method != "numerical" and kwargs:
@@ -324,27 +287,34 @@ def paul_coefficients(
 
     if psi == np.pi:
         return np.zeros((n + 1, k + 1))
-    if psi == 0:
+
+    # At either pole cos(psi) can round to the endpoint. Form the
+    # width directly in 1-x for the omitted cap or 1+x for the retained cap.
+    if psi == 0 or (method == "paul" and psi < 0.01):
         full = np.zeros((n + 1, k + 1))
         np.fill_diagonal(full, 2 / (2 * np.arange(min(n, k) + 1) + 1))
-        return full
-    dmax = max(n, k)
-    r = np.zeros((dmax + 2, dmax + 2))
+        if psi == 0:
+            return full
+        width = 2 * np.sin(psi / 2) ** 2
+        return full - legendre_product_integrals(
+            n, k, interval=(0, width), coordinate="1-x", method="gauss"
+        )
 
-    # At either endpoint the cosine can round to ±1. Integrate the
-    # small cap in a shifted coordinate and use parity for its complement.
-    small = method == "paul" and psi < 0.01
-    if method == "paul" and not small and np.pi - psi >= 0.01:
-        r = _rnk_tril_paul(r, t)
-    else:
-        half = np.sin((psi if small else np.pi - psi) / 2) ** 2
-        r = _rnk_tril_num(r, half, **kwargs)
-        if small:
-            r[1::2, ::2] *= -1
-            r[::2, 1::2] *= -1
-            r = np.diag(2 / (2 * np.arange(len(r)) + 1)) - r
+    if method == "paul" and np.pi - psi >= 0.01:
+        return legendre_product_integrals(n, k, interval=(-1, np.cos(psi)))
 
-    # Reflect the computed triangle once.
-    r = r + r.T - np.diag(r.diagonal())
-
-    return r[: n + 1, : k + 1]
+    width = 2 * np.sin((np.pi - psi) / 2) ** 2
+    if kwargs:
+        if kwargs.get("points") is not None:
+            kwargs["points"] = 1 + np.asarray(kwargs["points"])
+        kwargs.setdefault("epsabs", 1.49e-8)
+        kwargs.setdefault("epsrel", 1.49e-8)
+        kwargs.setdefault("limit", 1000)
+    return legendre_product_integrals(
+        n,
+        k,
+        interval=(0, width),
+        coordinate="1+x",
+        method="adaptive" if kwargs else "gauss",
+        **kwargs,
+    )
