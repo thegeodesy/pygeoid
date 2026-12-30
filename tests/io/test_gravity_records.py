@@ -207,6 +207,51 @@ def test_reject_invalid_network_fit_even_when_tie_agrees(tmp_path, error):
         read(tmp_path / "tie")
 
 
+@pytest.mark.parametrize("path", ["occupations", "endpoints", "readings"])
+def test_reject_reversed_responses_with_identical_covariance(tmp_path, path):
+    data = reduced() if path == "occupations" else network()
+    obs = data["observations"]
+    values = obs.values
+    reversed_values = (-values).with_nominal(values.nominal)
+    assert_allclose(
+        reversed_values.covariance(reversed_values).m_as(u.uGal**2),
+        values.covariance(values).m_as(u.uGal**2),
+        atol=0,
+        rtol=0,
+    )
+
+    if path == "endpoints":
+        # The result still agrees with the readings, but not the fitted levels.
+        data["reduction"]["parameters"] = reversed_values
+    else:
+        data["observations"] = ObservationVector(obs.ids, reversed_values)
+        if path == "readings":
+            # Let the endpoint check pass. Only the parent map exposes the error.
+            data["reduction"]["parameters"] = reversed_values
+
+    save_record(tmp_path / "reversed", data)
+    with pytest.raises(ValueError, match="signed"):
+        read(tmp_path / "reversed")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("centres_ugal", [5], "dimensions"),
+        ("coefficients", [[-1, 1, 0]], "dimensions"),
+        ("labels", (("gravity", "B"), ("drift", "meter")), "label"),
+    ],
+)
+def test_network_map_needs_one_entry_per_input(tmp_path, field, value, error):
+    # A common zero, a zero coefficient or an unused label could leave
+    # the nominal tie unchanged. The stored dimensions still have to agree.
+    data = network()
+    data["reduction"][field] = value
+    save_record(tmp_path / "tie", data)
+    with pytest.raises(ValueError, match=error):
+        read(tmp_path / "tie")
+
+
 def test_network_direction_and_parent_decisions(tmp_path):
     data = network()
     save_record(tmp_path / "line", data)
@@ -519,6 +564,56 @@ def test_network_converts_parents_before_subtracting_instrument_zero(tmp_path):
     save_record(tmp_path / "altered", line)
     with pytest.raises(ValueError, match="reduction"):
         read(tmp_path / "altered")
+
+
+def test_network_rounding_follows_the_archived_reading_unit(tmp_path):
+    line = network()
+    readings = Quantity([100000, 100000.25] * u.uGal, uncertainty=1).to(u.mGal)
+    # The producer differenced the displayed mGal readings. At this level
+    # rounding before subtraction exceeds the error in a 0.25 µGal result.
+    tie = Quantity.stack([readings[1] - readings[0]])
+    line["parents"] = ObservationVector(("A", "B"), readings)
+    line["observations"] = ObservationVector(("line",), tie)
+    line["reduction"].update(parameters=tie, centres_ugal=[100000, 100000])
+    save_record(tmp_path / "display", line)
+
+    actual = read(tmp_path / "display").observations.values
+    assert_allclose(actual.nominal.m_as(u.uGal), [0.25], rtol=0, atol=2e-10)
+
+    # In the reverse direction the archived readings are already in µGal.
+    # A 1e-11 µGal change exceeds the rounding of the centred subtraction.
+    readings = Quantity([100, 100.00025] * u.mGal, uncertainty=0.001).to(u.uGal)
+    altered = Quantity.stack([readings[1] - readings[0]]) + 1e-11 * u.uGal
+    line["parents"] = ObservationVector(("A", "B"), readings)
+    line["observations"] = ObservationVector(("line",), altered)
+    line["reduction"]["parameters"] = altered
+    save_record(tmp_path / "altered", line)
+    with pytest.raises(ValueError, match="reduction"):
+        read(tmp_path / "altered")
+
+
+def test_network_keeps_original_readings_behind_single_precision_display(tmp_path):
+    line = network()
+    # Both inputs and their difference are exact in µGal. Conversion to
+    # single-precision mGal and back would lose part of the difference.
+    levels = np.array([100000, 100000.25], dtype=np.float32)
+    readings = Quantity.from_responses(u.Quantity(levels, u.uGal), {})
+    tie = Quantity.exact([0.25] * u.uGal)
+    line["parents"] = ObservationVector(("A", "B"), readings.to(u.mGal))
+    line["observations"] = ObservationVector(("line",), tie)
+    line["reduction"].update(parameters=tie, centres_ugal=[100000, 100000])
+    save_record(tmp_path / "display", line)
+
+    actual = read(tmp_path / "display").observations.values
+    assert_allclose(actual.nominal.m_as(u.uGal), [0.25], rtol=0, atol=0)
+
+
+def test_nonfinite_reduction_check_is_an_invalid_record(tmp_path):
+    # The sum of the input and output magnitudes overflows binary64.
+    data = absolute("A", Quantity.exact(1e308 * u.uGal))
+    save_record(tmp_path / "overflow", data)
+    with pytest.raises(ValueError, match="reduction"):
+        read(tmp_path / "overflow")
 
 
 def moving_visit():
