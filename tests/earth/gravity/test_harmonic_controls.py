@@ -11,7 +11,7 @@ from thegeodesy.gravity import LevelEllipsoid
 from thegeodesy.numerics import Harmonics
 
 from pygeoid.models import GravityModel, convert_tide, evaluate_model
-from pygeoid.reductions import harmonic_reduction
+from pygeoid.reductions import HarmonicReduction, harmonic_reduction
 
 R = 6_400_000.0
 GM = 4.096e14
@@ -67,6 +67,89 @@ def test_sectoral_signed_functionals():
         np.testing.assert_allclose(
             evaluate.m_as(unit), expected, atol=2e-19, rtol=2e-14
         )
+
+
+def test_off_axis_dipole_and_datum():
+    # At r = R a single C11 gives T = A GM/R cos(phi) cos(lambda).
+    # At 30 N, 45 W its gradient tilts the upward vertical north and west.
+    amplitude = 1e-4
+    model = replace(
+        sectoral(),
+        coefficients=Harmonics([1, 0, amplitude / np.sqrt(3)], [0, 0, 0]),
+    )
+    datum = SPHERE.surface_potential + 10 * u.m**2 / u.s**2
+
+    def reduce(band):
+        return harmonic_reduction(
+            band,
+            30 * u.deg,
+            -45 * u.deg,
+            SPHERE.a,
+            reference=SPHERE,
+            reference_potential=datum,
+        )
+
+    full = reduce(model)
+    high = reduce(model.select(min_degree=1))
+
+    g = GM / R**2
+    height = amplitude * R * np.sqrt(3 / 8)
+    radial = 2 * g * height / R
+    north = amplitude * np.sqrt(1 / 8)
+    east = -amplitude * np.sqrt(1 / 2)
+    # Allow rounding in the spherical basis. The two terms in the
+    # degree-one anomaly cancel to round-off at the scale of the disturbance.
+    for result in (full, high):
+        np.testing.assert_allclose(
+            result.north_deflection.m_as(u.rad), north, rtol=3e-15
+        )
+        np.testing.assert_allclose(result.east_deflection.m_as(u.rad), east, rtol=3e-15)
+        np.testing.assert_allclose(
+            result.spherical_disturbance.magnitude, radial, rtol=3e-15
+        )
+        np.testing.assert_allclose(
+            result.spherical_anomaly.magnitude, 0, atol=3e-15 * radial
+        )
+    np.testing.assert_allclose(
+        full.height_anomaly.m_as(u.m), height - 10 / g, rtol=3e-15
+    )
+    np.testing.assert_allclose(high.height_anomaly.m_as(u.m), height, rtol=3e-15)
+    assert high.gravity_disturbance is None
+
+    # The absolute disturbance includes the horizontal acceleration.
+    # Subtraction of normal gravity loses precision on the scale of g.
+    magnitude = np.hypot(g + radial, g * np.hypot(north, east))
+    np.testing.assert_allclose(
+        full.gravity_disturbance.magnitude, magnitude - g, rtol=0, atol=3e-15 * g
+    )
+
+
+def test_derived_quantities_are_independent_of_display_conversions():
+    result = harmonic_reduction(
+        sectoral(), [15, 40] * u.deg, 20 * u.deg, SPHERE.a, reference=SPHERE
+    )
+    original = result.height_anomaly.m_as(u.m).copy()
+    result.height_anomaly.ito(u.cm)
+    assert result.height_anomaly.units == u.m
+    np.testing.assert_array_equal(result.height_anomaly.magnitude, original)
+
+    # Direct construction retains the supplied geodetic deflections.
+    manual = HarmonicReduction(
+        result.total,
+        result.reference,
+        result.reference_potential,
+        result.disturbing,
+        result.normal,
+        3 * u.arcsec,
+        -4 * u.arcsec,
+    )
+    np.testing.assert_allclose(manual.deflection.m_as(u.arcsec), 5, rtol=1e-15)
+    shifted = replace(
+        manual, reference_potential=SPHERE.surface_potential + 10 * u.m**2 / u.s**2
+    )
+    np.testing.assert_allclose(
+        shifted.height_anomaly.m_as(u.m), original - 1, rtol=3e-15
+    )
 
 
 @pytest.mark.parametrize("factor", [1 / np.sqrt(5), 1])
