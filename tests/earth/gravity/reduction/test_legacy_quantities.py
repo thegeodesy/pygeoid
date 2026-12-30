@@ -2,11 +2,16 @@
 
 import math
 
+import numpy as np
 import pytest
 from astropy import units as u
 from astropy.constants import G
+from astropy.uncertainty import Distribution
+from astropy.utils.masked import Masked
 from numpy.testing import assert_allclose, assert_array_equal
 
+from pygeoid import reductions
+from pygeoid import u as shared
 from pygeoid.earth.gravity.reduction import atmosphere, topography
 
 
@@ -66,6 +71,42 @@ def test_empirical_corrections_in_milligal(correction):
     assert scalar.unit == vector.unit == u.mGal
     # Allow rounding between scalar and vectorised exponentiation.
     assert_allclose(scalar.value, vector.value[0], rtol=2e-15)
+
+
+@pytest.mark.parametrize(
+    "kind", ["nearest", "zero", "slinear", "quadratic", "cubic", 3]
+)
+def test_legacy_interpolation_and_extrapolation(kind):
+    km = [-0.25, 0.25, 21.0, 43.0]
+    adapter = atmosphere.grs80_atm_corr_interp(km * u.km, kind)
+    correction = reductions.grs80_atmospheric_correction(km * shared.km, kind=kind)
+
+    assert_array_equal(adapter.to_value(u.mGal), correction.magnitude)
+
+
+def test_legacy_negative_heights():
+    assert_allclose(atmosphere.wenzel_atm_corr(-1 * u.km).value, 0.97656, rtol=2e-15)
+    with pytest.warns(RuntimeWarning, match="invalid value"):
+        result = atmosphere.pz90_atm_corr([-1, 0] * u.m)
+
+    assert_array_equal(result.to_value(u.mGal), [np.nan, 0.87])
+
+
+@pytest.mark.parametrize(
+    "correction", [atmosphere.wenzel_atm_corr, atmosphere.pz90_atm_corr]
+)
+def test_astropy_array_subclasses(correction):
+    values = np.array([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], dtype=np.float32) * u.km
+    mask = [[False, True, False], [True, False, True]]
+
+    plain = correction(values)
+    masked = correction(Masked(values, mask=mask))
+    samples = correction(Distribution(values))
+
+    assert plain.dtype == masked.dtype == samples.dtype == np.float32
+    assert_array_equal(masked.mask, mask)
+    assert_array_equal(masked.unmasked, plain)
+    assert_array_equal(samples.distribution, plain)
 
 
 @pytest.mark.parametrize(
