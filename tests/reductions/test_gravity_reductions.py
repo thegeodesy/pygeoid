@@ -181,21 +181,43 @@ def test_shared_unknowns_cancel_before_and_after_unit_changes(unit, law):
 
 
 @pytest.mark.parametrize("value", [[6] * u.km, [6000] * u.m])
-def test_linear_height_response_cancels_only_for_matching_gradient(value):
+@pytest.mark.parametrize(
+    ("gradient", "missing"), [(0.3086, ()), (0.3086 + 1e-14, ("altitude",))]
+)
+def test_linear_height_response_cancels_only_for_matching_gradient(
+    tmp_path, value, gradient, missing
+):
     survey = point("ellipsoidal")
+    h = Quantity(value, name="altitude")
+    model = Quantity.exact([980500] * u.mGal) - h * (gradient * u.mGal / u.m)
     survey = replace(
         survey,
         latitude=Quantity.exact([45] * u.deg),
-        height=Height(Quantity(value, name="altitude"), survey.height.reference),
+        height=Height(h, survey.height.reference),
+        gravity=ObservationVector(("one",), model),
     )
-    h = survey.height.values
-    for gradient, missing in [(0.3086, ()), (0.3086 + 1e-14, ("altitude",))]:
-        model = Quantity.exact([980500] * u.mGal) - h * (gradient * u.mGal / u.m)
-        g = ObservationVector(("one",), model)
-        r = NormalGravityReduction(
-            replace(survey, gravity=g), comparison="disturbance", law="linear"
-        )
+
+    # Saving the reading in Gal must preserve its mGal response and the
+    # link to the same height source in an independently saved file.
+    save_record(tmp_path / "height", survey.height)
+    save_record(tmp_path / "gravity", ObservationVector(("one",), model.to(u.Gal)))
+    restored = replace(
+        survey,
+        height=load_record(tmp_path / "height"),
+        gravity=load_record(tmp_path / "gravity"),
+    )
+
+    for readings in (survey, restored):
+        r = NormalGravityReduction(readings, comparison="disturbance", law="linear")
+        assert r.signed_term.values.uncertainty.missing == ("altitude",)
         assert r.result.values.uncertainty.missing == missing
+
+    # A different source with the same name and nominal height cannot cancel.
+    independent = Height(Quantity(value, name="altitude"), survey.height.reference)
+    r = NormalGravityReduction(
+        replace(restored, height=independent), comparison="disturbance", law="linear"
+    )
+    assert r.result.values.uncertainty.missing == ("altitude", "altitude")
 
 
 def test_reject_unphysical_linear_extrapolation():
