@@ -10,7 +10,7 @@ from thegeodesy import u
 from thegeodesy.data import ObservationVector
 from thegeodesy.fields import FieldSites
 from thegeodesy.geometry import Ellipsoid, Position, Site
-from thegeodesy.metrology import Quantity
+from thegeodesy.metrology import Quantity, Source
 from thegeodesy.referencing import Epoch
 
 from pygeoid.estimation import fit_two_mode_gravity
@@ -94,14 +94,15 @@ def test_disturbed_equatorial_visit_and_independent_midlatitude(disturbance):
     )
 
 
-def test_no_local_covariance_at_a_huber_cutoff():
-    # Two visits bracket the equatorial value by exactly one standard error.
+@pytest.mark.parametrize("cutoff, distance", [(1, 1), (None, 1.345)])
+def test_no_local_covariance_at_a_huber_cutoff(cutoff, distance):
+    # Two visits bracket the equatorial value at the chosen or default limit.
     training = block(
         {"A": site("E", 0), "B": site("E", 0), "C": site("N", 90)},
-        Quantity([-5, -3, 20] * u.uGal, uncertainty=1),
+        Quantity([-4 - distance, -4 + distance, 20] * u.uGal, uncertainty=1),
     )
     with pytest.raises(ValueError, match="cutoff"):
-        fit(training, huber_groups={k: k for k in "ABC"}, cutoff=1)
+        fit(training, huber_groups={k: k for k in "ABC"}, cutoff=cutoff)
 
 
 def test_small_cross_group_covariance_after_independent_calibrations():
@@ -125,6 +126,130 @@ def test_small_cross_group_covariance_after_independent_calibrations():
     sources = (*calibration.responses, *zero.responses)
     result = fit(gravity, huber_groups=groups, shared_sources=sources)
     assert result.huber.weights.tolist() == [1, 1]
+
+    # A change dp in the polar zonal response leaves c - a/2 fixed
+    # and requires dc + da = -a dp. With a = 16 µGal the derivative
+    # follows directly. Allow rounding in the two-row solve and inverse.
+    assert_allclose(result.huber.parameters, [4, 16], atol=2e-14, rtol=0)
+    assert_allclose(
+        result.huber.sensitivity().design_gain(1)[:, 1],
+        [-16 / 3, -32 / 3],
+        atol=2e-14,
+        rtol=0,
+    )
+
+
+def test_shared_background_does_not_hide_small_reading_errors():
+    # Adding either small variance to 1 µGal² loses it in binary64.
+    # Removing the background still leaves a correlation of 1/2.
+    sigma = 2.0**-28
+    background = Quantity(0 * u.uGal, uncertainty=1)
+    zero = Quantity(0 * u.uGal, uncertainty=sigma)
+    gravity = block(
+        {"E": site("E", 0), "N": site("N", 90)},
+        Quantity([-4, 20] * u.uGal, uncertainty=sigma) + zero,
+    )
+    groups = {"E": "equator", "N": "pole"}
+    sources = tuple(background.responses)
+
+    with pytest.raises(ValueError, match="Cross-group"):
+        fit(gravity, background, huber_groups=groups, shared_sources=sources)
+    shared = (*sources, *zero.responses)
+    result = fit(gravity, background, huber_groups=groups, shared_sources=shared)
+
+    # Both common offsets cancel in a = 2(N - E)/3. Allow for roundoff
+    # in the two-row inverse and propagation of the independent errors.
+    assert_allclose(
+        result.coefficients[1].uncertainty.std.m_as(u.uGal),
+        np.sqrt(8) * sigma / 3,
+        rtol=2e-14,
+        atol=0,
+    )
+
+
+def test_joint_order_and_signed_calibration_offsets():
+    # Surface rows E, N, U, W measure g then T/R at the equator and pole.
+    # With unit noise in µGal the polar pair (3, -4) has radius 5.
+    # Clipping at 1 gives a score orthogonal to both field columns.
+    design = np.array([[1, -0.5], [1, 1], [1, -1 / 6], [1, 1 / 3]])
+    noise = np.array([0.9, 3, -0.7, -4])
+    score = np.array([0.9, 0.6, -0.7, -0.8])
+    effects = 0.5 * np.array(
+        [[1, -1, 0, 1], [0, 1, 1, 0], [-1, 0, 1, -1], [1, 0, -1, -1]]
+    )
+
+    # The unit Gaussian penalty requires z = Fᵀ score. Construct readings
+    # with that solution before permuting either observations or sources.
+    offsets = effects.T @ score
+    residuals = effects @ offsets + noise
+    y = design @ [4, 12] + residuals
+    first, second = Source("scale", True), Source("scale", True)
+    values = Quantity.from_responses(
+        y * u.uGal,
+        {
+            first: effects[:, :2],
+            second: effects[:, 2:],
+            Source("noise", True): np.eye(4),
+        },
+    )
+    gravity = block({"E": site("E", 0), "N": site("N", 90)}, values[:2].to(u.mGal))
+    potential = block(
+        {"U": site("U", 0), "W": site("W", 90)},
+        (values[2:] * (R * u.m)).to(u.cm**2 / u.s**2),
+        potential=True,
+    )
+    groups = {"E": "gravity", "U": "potential", "N": 7, "W": 7}
+
+    result = fit(
+        replace(gravity, observations=gravity.observations.take(("N", "E"))),
+        potential=replace(
+            potential, observations=potential.observations.take(("W", "U"))
+        ),
+        potential_background=0 * V,
+        huber_groups=groups,
+        cutoff={"potential": 2, "gravity": 3, 7: 1},
+        shared_sources=[second, first],
+    )
+
+    assert result.shared_sources == (second, first)
+    assert tuple(result.huber_groups) == ("N", "E", "W", "U")
+    assert result.huber_groups == groups
+    with pytest.raises(TypeError):
+        result.huber_groups["N"] = "gravity"
+    huber = result.huber
+    assert huber.groups == (7, "gravity", "potential")
+
+    # Allow for the 1e-10 relative weight stopping rule propagated
+    # through the small joint solve and the conversion of T/R to µGal.
+    order = [1, 0, 3, 2]
+    assert_allclose(huber.weights, [0.2, 1, 1], atol=1e-10, rtol=0)
+    assert_allclose(huber.radii, [5, 0.9, 0.7], atol=1e-9, rtol=0)
+    assert_allclose(huber.source_offsets, offsets[[2, 3, 0, 1]], atol=1e-9, rtol=0)
+    assert_allclose(huber.residuals, residuals[order], atol=1e-9, rtol=0)
+    assert_allclose(
+        result.coefficients.nominal.m_as(u.uGal), [4, 12], atol=1e-9, rtol=0
+    )
+    # Every surface row has unit monopole response, also in a refit.
+    assert_allclose(huber.refit([y[order] + 1]), [[5, 12]], atol=1e-9, rtol=0)
+
+
+def test_shared_sources_must_be_distinct_present_and_known():
+    zero = Quantity(0 * u.uGal, uncertainty=1, name="zero")
+    unknown = Quantity(0 * u.uGal, name="zero")
+    (source,) = zero.responses
+    (unresolved,) = unknown.responses
+    gravity = block(
+        {"E": site("E", 0), "N": site("N", 90)},
+        Quantity([-4, 20] * u.uGal, uncertainty=1) + zero,
+    )
+    groups = {"E": 1, "N": 2}
+
+    for sources in ((source, source), (Source("zero", True),), (unresolved,)):
+        with pytest.raises(ValueError, match="sources"):
+            fit(gravity, huber_groups=groups, shared_sources=sources)
+
+    with pytest.raises(ValueError, match="Unresolved"):
+        fit(gravity, unknown, huber_groups=groups, shared_sources=[unresolved])
 
 
 def test_shared_disturbance_crosses_observables_and_positions():
@@ -267,10 +392,15 @@ def test_group_membership_follows_rows_and_physical_parents(parent):
         fit(data, huber_groups={**groups, "B": "b"})
     with pytest.raises(ValueError, match="group for every"):
         fit(data, huber_groups={"A": "a"})
+    with pytest.raises(ValueError, match="group for every"):
+        fit(data, huber_groups={**groups, "extra": 2}, cutoff=limits)
     with pytest.raises(ValueError, match="multi-row"):
         fit(data, huber_groups=groups)
     with pytest.raises(ValueError, match="cutoff"):
         fit(data, huber_groups=groups, cutoff={"ab": 1})
+    # A floating-point key compares equal to 2 but is not a group label.
+    with pytest.raises(ValueError, match="cutoff"):
+        fit(data, huber_groups=groups, cutoff={"ab": 5, 2.0: 4})
     with pytest.raises(ValueError, match="group-labelled"):
         fit(data, huber_groups=groups, cutoff=[5, 4])
     with pytest.raises(ValueError, match="Huber groups"):
@@ -285,6 +415,8 @@ def test_group_membership_follows_rows_and_physical_parents(parent):
         )
 
     reordered = replace(data, observations=data.observations.take(tuple("CBA")))
+    with pytest.raises(ValueError, match="parent"):
+        fit(reordered, huber_groups={**groups, "B": "b"})
     robust = fit(reordered, huber_groups=groups, cutoff=limits)
     delta = robust.coefficients - fit(data).coefficients
     assert robust.huber.groups == (2, "ab")

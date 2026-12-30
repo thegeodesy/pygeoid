@@ -135,8 +135,8 @@ def _check_holdout(training, held_out):
         raise ValueError("Coincident training and held-out sites")
 
 
-def _huber_inputs(y, rows, groups, cutoff, sources):
-    """Align group limits and signed Gaussian effects with the joint system."""
+def _huber_inputs(rows, groups, cutoff):
+    """Check related rows and cutoff policy in joint observation order."""
     if not isinstance(groups, Mapping) or set(groups) != set(rows):
         raise ValueError("Supply a Huber group for every observation ID")
     groups = {key: groups[key] for key in rows}
@@ -152,28 +152,13 @@ def _huber_inputs(y, rows, groups, cutoff, sources):
             if parents.setdefault(parent, group) != group:
                 raise ValueError("Keep parent and related rows in one Huber group")
 
-    names = dict.fromkeys(groups.values())
     if cutoff is None:
-        if len(names) < len(groups):
+        if len(set(groups.values())) < len(groups):
             raise ValueError("Choose a cutoff for multi-row Huber groups")
         cutoff = 1.345
-    elif isinstance(cutoff, Mapping):
-        if set(cutoff) != names.keys():
-            raise ValueError("Supply a cutoff for every Huber group")
-        cutoff = [cutoff[name] for name in names]
-    elif np.ndim(cutoff):
+    elif not isinstance(cutoff, Mapping) and np.ndim(cutoff):
         raise ValueError("Use a scalar or group-labelled cutoffs")
-
-    shared = None
-    if sources:
-        responses = y.responses
-        if any(
-            not isinstance(s, Source) or not s.known or s not in responses
-            for s in sources
-        ) or len(set(sources)) != len(sources):
-            raise ValueError("Supply distinct, known sources of the reduced inputs")
-        shared = np.hstack([responses[s].toarray() for s in sources])
-    return MappingProxyType(groups), cutoff, shared
+    return MappingProxyType(groups), cutoff
 
 
 def _equations(data, background, radius_m):
@@ -230,8 +215,9 @@ class TwoModeFit:
         in the order of the potential observations, if supplied.
     huber : thegeodesy.analysis.HuberAdjustment or None
         For a Huber fit, ``groups``, ``weights`` and ``radii`` in group order,
-        ``iterations`` and ``objective``. Numerical residuals here are in µGal,
-        first gravity, then potential divided by the reference radius.
+        ``iterations`` and ``objective``. Numerical residuals and refit samples
+        use µGal in joint order, first gravity, then potential divided by
+        the reference radius.
     huber_groups : mapping or None
         Observation ID to group label, in joint observation order.
     shared_sources : tuple of thegeodesy.metrology.Source
@@ -398,11 +384,12 @@ def fit_two_mode_gravity(
         The default 1.345 applies only to single readings. For multi-row
         groups specify thresholds for their dimension and noise model.
     shared_sources : sequence of thegeodesy.metrology.Source, optional
-        Trusted Gaussian effects for a Huber fit. Select source identities
-        from the measurements or backgrounds, e.g. ``tuple(zero.responses)``
-        for a shared zero error. After removing their signed responses the
-        remaining covariance must be positive definite and block diagonal
-        by group. No shared effects are removed by default.
+        Trusted Gaussian effects for a Huber fit. Select distinct known
+        sources by identity from the measurements or backgrounds, e.g.
+        ``tuple(zero.responses)`` for a shared zero error. Their signed
+        responses enter in the supplied source order. The covariance of
+        the remaining responses must be positive definite and block
+        diagonal by group. No shared effects are selected by default.
 
     Returns
     -------
@@ -416,6 +403,9 @@ def fit_two_mode_gravity(
         across blocks, incomplete uncertainties, singular residual input
         covariance, insufficient rank or undefined Huber sensitivity.
         Differences alone at a common radius cannot determine the monopole.
+    thegeodesy.analysis.RankError
+        If the Huber fit cannot numerically separate the fitted parameters
+        from the selected shared effects.
     thegeodesy.analysis.ConvergenceError
         If the Huber weights fail to stabilise.
     FloatingPointError
@@ -535,7 +525,6 @@ def fit_two_mode_gravity(
         envelope = np.vstack((envelope, bounds))
 
     design = np.column_stack([col.nominal.magnitude for col in columns])
-    inputs = design, y.nominal.m_as(u.uGal), y.covariance(y).m_as(u.uGal**2)
     geometry = {
         "column_scales": np.linalg.norm(envelope, axis=0),
         "rcond": 32 * np.finfo(float).eps * max(design.shape),
@@ -546,20 +535,20 @@ def fit_two_mode_gravity(
     if huber_groups is None:
         if cutoff is not None or sources:
             raise ValueError("Supply Huber groups with cutoffs or shared sources")
+        inputs = design, y.nominal.m_as(u.uGal), y.covariance(y).m_as(u.uGal**2)
         fit = analysis.adjust_linear(*inputs, **geometry)
         chi_square, huber = fit.chi_square, None
     else:
         rows = dict(data.rows)
         if potential is not None:
             rows.update(potential.rows)
-        huber_groups, cutoff, shared = _huber_inputs(
-            y, rows, huber_groups, cutoff, sources
-        )
-        fit = analysis.adjust_huber(
-            *inputs,
-            groups=tuple(huber_groups.values()),
+        huber_groups, cutoff = _huber_inputs(rows, huber_groups, cutoff)
+        fit = analysis.adjust_huber_observations(
+            design,
+            ObservationVector(tuple(rows), y.to(u.uGal)),
+            groups=huber_groups,
             cutoff=cutoff,
-            shared=shared,
+            sources=sources,
             **geometry,
         )
         chi_square, huber = None, fit
