@@ -5,7 +5,58 @@ from pathlib import Path
 
 from thegeodesy.numerics import harmonic_index
 
+from ._colorado import _MS05_HEADER, GravDMS05, _check_land_metadata, _ms05_id
 from ._refb import _coefficients
+
+
+def _inspect_colorado_gravity(key, stream):
+    land = key == "colorado.land"
+    if not land and stream.readline().rstrip() != _MS05_HEADER:
+        raise ValueError("Unexpected MS05 header")
+
+    groups = set()
+    seen_ids = set()
+    unknown = 0
+    count = 0
+    west, east = math.inf, -math.inf
+    for count, text in enumerate(stream, 1):
+        row = count if land else count + 1
+        try:
+            if land:
+                lat, lon, height, gravity, group, year = text.split()
+            else:
+                block, group, stamp, lat, lon, height, gravity = text.split(",")
+                if block != GravDMS05.block:
+                    raise ValueError("Invalid MS05 block")
+                observation_id = _ms05_id(group, stamp)
+                if observation_id in seen_ids:
+                    raise ValueError(f"Duplicate MS05 observation ID {observation_id}")
+                seen_ids.add(observation_id)
+            lat, lon, height, gravity = map(float, (lat, lon, height, gravity))
+        except ValueError as exc:
+            raise ValueError(f"Invalid {key} row {row} ({exc})") from exc
+
+        if land:
+            _check_land_metadata(group, year, row)
+            unknown += year == "9999"
+        groups.add(group)
+
+        if not -90 <= lat <= 90 or not -180 <= lon < 360:
+            raise ValueError(f"Invalid coordinates on {key} row {row}")
+        west, east = min(west, lon), max(east, lon)
+        if west < 0 and east > 180:
+            raise ValueError(f"Mixed longitude conventions on {key} row {row}")
+        if not math.isfinite(height) or not math.isfinite(gravity) or gravity <= 0:
+            raise ValueError(f"Invalid height or gravity on {key} row {row}")
+        if count == 1:
+            first_gravity = gravity
+
+    if not count:
+        raise ValueError("Empty regional file")
+    controls = dict(records=count, gravity_mGal=first_gravity, groups=len(groups))
+    if land:
+        controls["unknown_years"] = unknown
+    return controls
 
 
 def inspect_records(key, path):
@@ -21,16 +72,30 @@ def inspect_records(key, path):
     Returns
     -------
     dict
-        Record count and selected controls in source units. The land and
-        flight gravity fields are in mGal. No reduction is applied. The
+        Record count and selected controls in source units. For Colorado
+        land and MS05, ``gravity_mGal`` is the first reading without reduction.
+        ``groups`` counts distinct land survey or flight line labels, including
+        leading zeros. Land ``unknown_years`` counts rows coded 9999. The
         GPS benchmark difference uses IGS08 minus NAVD88 heights in metres.
         RefB coefficients are dimensionless and retain source normalisation.
 
     Raises
     ------
     ValueError
-        Unexpected record layout, non-finite value, invalid coordinates,
-        timestamp width or coefficient indexing.
+        Unexpected record layout, non-finite value, invalid coordinates
+        or coefficient indexing. Colorado gravity records require positive
+        gravity and a single longitude convention. Land survey IDs must be
+        digits and years must be 1000 to 2021 or 9999. MS05 requires a
+        line label of digits and a valid 17-digit civil date and time
+        with hours from 00 to 23.
+        Repeating a time label on the same line raises an error.
+
+    Notes
+    -----
+    Colorado land and MS05 records may end in LF, CRLF or CR.
+    MS05 inspection retains each exact line and time pair to detect
+    duplicates. Different lines may share a time. No time scale is
+    inferred and gaps are left intact.
     """
     if key == "colorado.refb":
         coeffs, _ = _coefficients(path)
@@ -41,42 +106,22 @@ def inspect_records(key, path):
             c20=float(coeffs.cosine[harmonic_index(2, 0)]),
             s2190_1099=float(coeffs.sine[harmonic_index(2190, 1099)]),
         )
+    if key in {"colorado.land", "colorado.ms05"}:
+        with Path(path).open(encoding="ascii", newline=None) as stream:
+            return _inspect_colorado_gravity(key, stream)
+
     controls = {}
     groups = set()
-    unknown = 0
     west = math.inf
     count = 0
     with Path(path).open("rb") as stream:
-        if key in {"colorado.gpsbm", "colorado.ms05"}:
-            header = stream.readline()
-            if not header.startswith(
+        if key == "colorado.gpsbm":
+            if not stream.readline().startswith(
                 b"index,latitude,longitude,igs08_geodetic_ht,navd88_orthometric_ht,pid,state,"
-                if key == "colorado.gpsbm"
-                else (
-                    b"block,line,time(YYYYMMDDHHMMSS.SSS),"
-                    b"lat(deg),lon(deg),h(m),g (mGal)"
-                )
             ):
                 raise ValueError("Unexpected regional header")
         for count, line in enumerate(stream, 1):
-            if key == "colorado.land":
-                lat, lon, height, gravity, survey, year = line.split()
-                groups.add(int(survey))
-                unknown += int(year) == 9999
-                values = [float(height), float(gravity)]
-                if count == 1:
-                    controls["gravity_mGal"] = values[1]
-            elif key == "colorado.ms05":
-                block, flight, stamp, lat, lon, height, gravity = line.strip().split(
-                    b","
-                )
-                if block != b"MS05" or len(stamp) != 17 or not stamp.isdigit():
-                    raise ValueError("Invalid MS05 timestamp")
-                groups.add(flight)
-                values = [float(height), float(gravity)]
-                if count == 1:
-                    controls["gravity_mGal"] = values[1]
-            elif key == "colorado.gpsbm":
+            if key == "colorado.gpsbm":
                 index, lat, lon, h_igs, h_navd, pid, state, _ = line.strip().split(
                     b",", 7
                 )
@@ -106,8 +151,6 @@ def inspect_records(key, path):
         raise ValueError("Empty regional file")
     if groups:
         controls["groups"] = len(groups)
-    if key == "colorado.land":
-        controls["unknown_years"] = unknown
     if key == "auvergne.gravity":
         controls["west_deg"] = west
     return dict(records=count, **controls)
