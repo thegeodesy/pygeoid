@@ -284,12 +284,29 @@ def test_uncertainty_and_geometry_guards():
     with pytest.raises(ValueError, match="rank"):
         fit(observations(sites=FieldSites({k: point(30) for k in "ABC"})))
     data = observations()
+    with pytest.raises(ValueError, match="labelled"):
+        fit(data, background=np.zeros(3) * u.uGal)
     with pytest.raises(ValueError, match="body"):
         fit_two_mode_gravity(data, body="Moon", radius=R * u.m, background=0 * u.uGal)
     with pytest.raises(ValueError, match="radius"):
         fit_two_mode_gravity(data, body="Earth", radius=0 * u.m, background=0 * u.uGal)
     with pytest.raises(ValueError, match="frame"):
         fit(data).predict(FieldSites({"other": point(45, frame="G")}))
+
+
+def test_huber_sensitivity_requires_unambiguous_groups_and_sources():
+    shared = Quantity(0 * u.uGal, uncertainty=2)
+    data = observations(Quantity([-4, 2, 14] * u.uGal, uncertainty=1) + shared)
+    groups = {"A": 0, "B": 1, "C": 2}
+    model = dict(body="Earth", radius=R * u.m, background=0 * u.uGal)
+
+    # True compares equal to group 1 and would silently join two rows.
+    with pytest.raises(ValueError, match="group name"):
+        fit_two_mode_gravity(data, **model, huber_groups={**groups, "C": True})
+    with pytest.raises(TypeError, match="ordered sequence"):
+        fit_two_mode_gravity(
+            data, **model, huber_groups=groups, shared_sources=set(shared.responses)
+        )
 
 
 def test_correlated_ties_cannot_resolve_an_ulp_in_radius():
