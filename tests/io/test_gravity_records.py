@@ -1,5 +1,7 @@
 """Check the exchange contract using only the shared scientific types."""
 
+import subprocess
+import sys
 from dataclasses import replace
 
 import numpy as np
@@ -7,7 +9,7 @@ import pytest
 from numpy.testing import assert_allclose
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
-from thegeodesy.data.records import save_record
+from thegeodesy.data.records import load_record, save_record
 from thegeodesy.geometry import Ellipsoid, GeodesicPath, Position, Site
 from thegeodesy.metrology import Quantity, propagate
 from thegeodesy.numerics import Harmonics
@@ -28,8 +30,8 @@ def read(paths):
     return read_gravity(paths, tide_system="zero tide", correction_basis="static")
 
 
-def sample(k, frame="F", x=6370999):
-    t = Epoch.from_iso("2025-01-01", scale="utc")
+def sample(k, frame="F", x=6370999, start="2025-01-01"):
+    t = Epoch.from_iso(start, scale="utc")
     surface = Ellipsoid("sphere", "Earth", 6371 * u.km, 0)
     p = Position([x, 0, 0] * u.m, surface, frame, t)
     mark = Site(k + "-bolt", p)
@@ -659,6 +661,161 @@ def test_tied_moving_mark_preserves_motion_once_and_tie_error(tmp_path):
     assert_allclose(
         sites.xyz.uncertainty.std.m_as(u.m).ravel(), [0.01, 0, 0], rtol=1e-14, atol=0
     )
+
+
+def accepted_drop(key, epoch):
+    return dict(id="drop" + key, epoch=epoch, accepted=True, weight=1.0)
+
+
+def read_relocated_visits(original, destination):
+    for key, unit in (("A", u.uGal), ("B", u.mGal)):
+        saved = load_record(original / key)
+        assert saved["observations"].values.nominal.units == unit
+        assert saved["evidence"][key]["observation_ids"] == ("drop" + key,)
+        (original / key).rename(destination / key)
+
+    # Return the signed quantities so the caller can check them against the
+    # original sources, which are unavailable in the fresh interpreter.
+    code = """
+from thegeodesy.data.records import save_record
+from pygeoid.io import read_gravity
+
+survey = read_gravity(["B", "A"], tide_system="zero tide", correction_basis="static")
+parents = tuple(survey.rows[k].parents for k in survey.observations.ids)
+sites = survey.sites
+reports = tuple((p.id, p.position.epoch) for p in sites.points.values())
+save_record("result", (survey.observations, parents, reports, sites.xyz, sites.radii))
+"""
+    subprocess.run([sys.executable, "-I", "-c", code], cwd=destination, check=True)
+    return load_record(destination / "result")
+
+
+def check_moving_sites(xyz, radii, tie, *, step):
+    # On the positive X axis, r = 6370999 + 0.125 t + 2 + 1 metres.
+    # The fixture's 1 nm bound covers one binary64 ulp at this radius.
+    expected = np.array([[6371002.125, 0, 0], [6371002.1875, 0, 0]])[::step]
+    assert xyz.nominal.units == radii.nominal.units == u.m
+    assert_allclose(xyz.nominal.m_as(u.m).reshape(2, 3), expected, rtol=0, atol=1e-9)
+    assert_allclose(radii.nominal.m_as(u.m), expected[:, 0], rtol=0, atol=1e-9)
+
+    # Allow a few binary64 operations for projection, products and subtraction.
+    rounding = 8 * np.finfo(float).eps
+    cov = radii.covariance(radii)
+    assert cov.shape == (2, 2)
+    assert cov.units == u.m**2
+    assert_allclose(cov.magnitude, np.full((2, 2), 0.0001), rtol=rounding, atol=0)
+    # Reversing both responses preserves the entire radius covariance.
+    signed = radii.covariance(tie.delta[0])
+    assert_allclose(signed.m_as(u.m**2), [0.0001, 0.0001], rtol=rounding, atol=0)
+    change = radii[1] - radii[0]
+    assert_allclose(change.uncertainty.std.m_as(u.m), 0, rtol=0, atol=rounding * 0.01)
+
+
+def check_occupation_gravity(g, zero, incomplete, *, step):
+    # Allow eight epsilons for unit scaling, products and short covariance sums.
+    rounding = 8 * np.finfo(float).eps
+    assert g.nominal.units == u.uGal
+    assert_allclose(g.nominal.magnitude, [10, 13][::step], rtol=rounding, atol=0)
+    earlier, later = g[::step]
+    difference = later - earlier
+    assert earlier.uncertainty.missing == ()
+    missing = ("drift",) if incomplete else ()
+    assert later.uncertainty.missing == difference.uncertainty.missing == missing
+    if incomplete:
+        with pytest.raises(ValueError, match="Unknown covariance from drift"):
+            g.covariance(g)
+        with pytest.raises(ValueError, match="Missing standard uncertainties"):
+            difference.uncertainty.std
+
+    cov = g.covariance(g, known_only=incomplete)
+    assert cov.shape == (2, 2)
+    assert cov.units == u.uGal**2
+    assert_allclose(cov.magnitude, [[5, 4], [4, 5]], rtol=rounding, atol=0)
+    assert_allclose(g.covariance(zero).m_as(u.uGal**2), [4, 4], rtol=rounding, atol=0)
+    variance = difference.covariance(difference, known_only=incomplete)
+    assert_allclose(variance.m_as(u.uGal**2), 2, rtol=rounding, atol=0)
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_moving_occupations_after_relocation(tmp_path, tmp_path_factory, incomplete):
+    visit = moving_visit()
+    point = visit["samples"]["A"]
+    reference = visit["marks"]["A"]
+    (tie,) = reference["ties"]
+    first = point["epoch"]
+    second = first + Interval(31_557_600 * 10**9 // 2)
+    zero = Quantity(0 * u.uGal, uncertainty=2)
+    a = Quantity(10 * u.uGal, uncertainty=1) + zero
+    b = Quantity(13 * u.uGal, uncertainty=1) + zero
+    if incomplete:
+        b += Quantity(0 * u.uGal, name="drift")
+
+    for key, epoch, value in (("A", first, a), ("B", second, b.to(u.mGal))):
+        data = absolute(key, value)
+        dated = dict(point, epoch=epoch)
+        data["samples"][key] = dated
+        data["marks"][key] = reference
+        data["evidence"][key].update(
+            start=epoch,
+            end=epoch,
+            report=locate(dated),
+            drops=(accepted_drop(key, epoch),),
+        )
+        save_record(tmp_path / key, data)
+
+    before = read([tmp_path / "A", tmp_path / "B"])
+    check_moving_sites(before.sites.xyz, before.sites.radii, tie, step=1)
+    check_occupation_gravity(before.observations.values, zero, incomplete, step=1)
+
+    after, parents, reports, xyz, radii = read_relocated_visits(
+        tmp_path, tmp_path_factory.mktemp("relocated")
+    )
+    assert after.ids == before.observations.ids[::-1] == ("B", "A")
+    assert parents == tuple(before.rows[k].parents for k in after.ids)
+    assert parents == (("acqB",), ("acqA",))
+    original = tuple((p.id, p.position.epoch) for p in before.sites.points.values())
+    assert reports == original[::-1]
+    assert reports == (("pillar/report", second), ("pillar/report", first))
+    check_moving_sites(xyz, radii, tie, step=-1)
+    check_occupation_gravity(after.values, zero, incomplete, step=-1)
+
+
+def test_utc_occupation_spanning_leap_second(tmp_path):
+    data = absolute("A", Quantity.exact(10 * u.uGal), start="2016-12-31T23:59:59")
+    point = data["samples"]["A"]
+    start = point["epoch"]
+    # Adding SI time in UTC records the conversion through TAI.
+    leap = start + Interval(1_000_000_001)
+    end = Epoch.from_iso("2017-01-01T00:00:00", scale="utc", precision=0)
+    point["epoch"] = leap
+    entry = data["evidence"]["A"]
+    drop = accepted_drop("A", leap)
+    entry.update(end=end, report=locate(point), drops=(drop,))
+    save_record(tmp_path / "utc", data)
+
+    (epoch,) = read(tmp_path / "utc").sites.epochs
+    saved = load_record(tmp_path / "utc")["evidence"]["A"]
+    assert epoch.isoformat() == "2016-12-31T23:59:60.000000001"
+    assert (saved["end"] - saved["start"]).nanoseconds == 2_000_000_000
+    assert (epoch - saved["start"]).nanoseconds == 1_000_000_001
+    assert leap.history
+    for actual, original in (
+        (saved["start"], start),
+        (epoch, leap),
+        (saved["drops"][0]["epoch"], leap),
+        (saved["end"], end),
+    ):
+        assert actual.jd1 == original.jd1
+        assert actual.jd2 == original.jd2
+        assert actual.precision == original.precision
+        assert actual.scale == original.scale == "utc"
+        assert actual.history == original.history
+        assert actual.leap_seconds_sha256 == original.leap_seconds_sha256
+
+    drop["epoch"] = leap.to_scale("tai")
+    save_record(tmp_path / "mixed", data)
+    with pytest.raises(ValueError, match="scalar UTC epoch"):
+        read(tmp_path / "mixed")
 
 
 def test_ties_follow_their_segments_across_a_gap(tmp_path):
