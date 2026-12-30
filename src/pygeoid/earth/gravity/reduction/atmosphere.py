@@ -1,10 +1,8 @@
 """Calculate atmospheric correction for the gravity anomalies."""
 
-import os
 from collections.abc import Callable
 
 import numpy as np
-from scipy.interpolate import interp1d
 
 try:
     from scipy.integrate import trapezoid as trapz
@@ -12,6 +10,7 @@ except Exception:
     from numpy import trapz
 from pygeoid.conventions import units as u
 from pygeoid.conventions.constants import G
+from pygeoid.reductions._atmosphere import _grs80_mgal, _pz90_mgal, _wenzel_mgal
 
 
 @u.quantity_input
@@ -171,16 +170,13 @@ def iag_atm_corr_sph(
 
 @u.quantity_input
 def grs80_atm_corr_interp(height: u.m, kind: str = "linear") -> u.mGal:
-    """Return GRS 80 atmospheric correction, in mGal.
-
-    Interpolated from tabulated GRS 80 data.
-
-    Note: If height < 0 m or height > 40000 m, then correction is extrapolated
+    """Interpolate the GRS 80 correction to add to measured gravity.
 
     Parameters
     ----------
     height : ~pygeoid.conventions.units.Quantity
-        Height above sea level.
+        Scalar or array of heights above sea level. The selected method
+        extrapolates outside the tabulated range of 0 to 40 km.
     kind : str or int, optional
         Specifies the kind of interpolation as a string
         ('linear', 'nearest', 'zero', 'slinear', 'quadratic', 'cubic'
@@ -192,7 +188,11 @@ def grs80_atm_corr_interp(height: u.m, kind: str = "linear") -> u.mGal:
     Returns
     -------
     ~pygeoid.conventions.units.Quantity
-        Atmospheric correction.
+        Atmospheric correction in mGal with the input shape.
+
+    See Also
+    --------
+    pygeoid.reductions.grs80_atmospheric_correction : Pint interface.
 
     References
     ----------
@@ -200,60 +200,53 @@ def grs80_atm_corr_interp(height: u.m, kind: str = "linear") -> u.mGal:
       Bulletin Geodesique, 54(3), 395-405.
 
     """
-    fname = os.path.join(
-        os.path.dirname(__file__), "data/IAG_atmosphere_correction_table.txt"
-    )
-    table_heights, corr = np.loadtxt(
-        fname, unpack=True, delimiter=",", skiprows=4, dtype=float
-    )
-    interp = interp1d(
-        table_heights * 1000,
-        corr,
-        kind=kind,
-        fill_value="extrapolate",
-        assume_sorted=True,
-    )
-    return interp(height.to("m").value) * u.mGal
+    return _grs80_mgal(height.to("m").value, kind) * u.mGal
 
 
 @u.quantity_input
 def wenzel_atm_corr(height: u.m) -> u.mGal:
-    """Return atmospheric correction by Wenzel, in mGal.
+    """Return Wenzel's atmospheric correction to add to measured gravity.
 
     Parameters
     ----------
     height : ~pygeoid.conventions.units.Quantity
-        Height above sea level.
+        Scalar or array of heights above sea level, including negative values.
 
     Returns
     -------
     ~pygeoid.conventions.units.Quantity
-        Atmospheric correction.
+        Atmospheric correction in mGal with the input shape.
+
+    See Also
+    --------
+    pygeoid.reductions.wenzel_atmospheric_correction : Pint interface.
 
     References
     ----------
-    - Wenzel, H., 1985, Hochauflosende Kugelfunktionsmodelle fur des
-      Gravitationspotential der Erde: Wissenschaftliche arbeiten der
-      Fachrichtung Vermessungswesen der Universitat Hannover, 137.
+    - Wenzel, H. G. (1985). Hochauflösende Kugelfunktionsmodelle für das
+      Gravitationspotential der Erde. Wissenschaftliche Arbeiten der
+      Fachrichtung Vermessungswesen der Universität Hannover, 137.
     """
-    height = height.to("m").value
-    return (0.874 - 9.9e-5 * height + 3.56e-9 * height**2) * u.mGal
+    return _wenzel_mgal(height.to("m").value) * u.mGal
 
 
 @u.quantity_input
 def pz90_atm_corr(height: u.m) -> u.mGal:
-    """Return PZ-90 atmospheric correction, in mGal.
+    """Return the PZ-90 atmospheric term to add to a gravity anomaly.
 
     Parameters
     ----------
     height : ~pygeoid.conventions.units.Quantity
-        Height above sea level.
+        Scalar or array of heights above sea level.
 
     Returns
     -------
     ~pygeoid.conventions.units.Quantity
-        Atmospheric correction.
+        Atmospheric correction in mGal with the input shape. Negative
+        heights give NaN and raise a warning under default NumPy settings.
 
+    See Also
+    --------
+    pygeoid.reductions.pz90_atmospheric_correction : Pint interface.
     """
-    height = height.to("km").value
-    return 0.87 * np.exp(-0.116 * (height) ** (1.047)) * u.mGal
+    return _pz90_mgal(height.to("km").value) * u.mGal
