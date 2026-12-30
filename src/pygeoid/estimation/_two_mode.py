@@ -374,6 +374,9 @@ def fit_two_mode_gravity(
         Differences alone at a common radius cannot determine the monopole.
     thegeodesy.analysis.ConvergenceError
         If the Huber weights fail to stabilise.
+    FloatingPointError
+        If numerical overflow or underflow prevents evaluation of the
+        least-squares sensitivity.
 
     Notes
     -----
@@ -501,13 +504,6 @@ def fit_two_mode_gravity(
             raise ValueError("Supply Huber groups with cutoffs or shared sources")
         fit = analysis.adjust_linear(*inputs, **geometry)
         chi_square, huber = fit.chi_square, None
-
-        # Differentiate XᵀW(y-Xβ)=0. Each design column contributes a
-        # residual term as well as the change in the fitted values.
-        paths = [(y, fit.gain)]
-        for j, column in enumerate(columns):
-            change = np.outer(fit.covariance[:, j], fit.weighted_residuals)
-            paths.append((column, change - fit.parameters[j] * fit.gain))
     else:
         rows = dict(data.rows)
         if potential is not None:
@@ -523,11 +519,11 @@ def fit_two_mode_gravity(
             **geometry,
         )
         chi_square, huber = None, fit
-        sensitivity = fit.sensitivity()
-        paths = [(y, sensitivity.gain)]
-        for j, column in enumerate(columns):
-            paths.append((column, sensitivity.design_gain(j)))
 
+    sensitivity = fit.sensitivity()
+    paths = [(y, sensitivity.gain)]
+    for j, column in enumerate(columns):
+        paths.append((column, sensitivity.design_gain(j)))
     coefficients = propagate(fit.parameters * u.uGal, *paths)
 
     residuals = y - (columns[0] * coefficients[0] + columns[1] * coefficients[1])

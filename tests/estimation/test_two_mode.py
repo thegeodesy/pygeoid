@@ -212,6 +212,28 @@ def test_gravity_and_background_share_a_source():
         fit(data, ObservationVector(tuple("CBA"), noise))
 
 
+def test_both_design_gains_propagate_the_equatorial_radius(monkeypatch):
+    height = Quantity(0 * u.m, uncertainty=1)
+    sites = FieldSites(
+        {"A": point(0, height + R * u.m), "B": point(30), "C": point(60)}
+    )
+
+    def select_first_site(self, column):
+        # Send each column's first entry to its own coefficient so that
+        # either a swapped column or a missing response changes the result.
+        gain = np.zeros_like(self.gain)
+        gain[column, 0] = 1
+        return gain
+
+    monkeypatch.setattr(analysis.LinearSensitivity, "design_gain", select_first_site)
+    result = fit(observations(sites=sites))
+
+    # At the equator the columns are (R/r)² and −(R/r)⁴/2. At r = R,
+    # the derivatives are −2/R and +2/R. The height variance is 1 m².
+    actual = result.coefficients.covariance(height).m_as(u.uGal * u.m)
+    assert_allclose(actual, [-2 / R, 2 / R], rtol=2e-14, atol=0)
+
+
 def test_position_sensitivity_with_nonzero_residuals_and_a_shared_target():
     # One scalar affects the first site, its gravity and the prediction point.
     h = Quantity(0 * u.m, uncertainty=1)
@@ -242,6 +264,14 @@ def test_position_sensitivity_with_nonzero_residuals_and_a_shared_target():
     for value in (result.coefficients, pred.inward.values, pred.potential.values):
         actual.extend(value.covariance(h).magnitude)
     assert_allclose(actual, expected, rtol=2e-8, atol=5e-15)
+
+
+def test_unrepresentable_design_sensitivity():
+    # A synthetic uncertainty below sqrt(tiny) gives a subnormal formal
+    # variance. Refuse the derivative even though the fitted values are zero.
+    data = observations(Quantity([0, 0, 0] * u.uGal, uncertainty=1e-154))
+    with pytest.raises(FloatingPointError, match="variance underflow"):
+        fit(data)
 
 
 def test_uncertainty_and_geometry_guards():
