@@ -5,12 +5,9 @@ from collections.abc import Callable
 import numpy as np
 from astropy.utils.masked import Masked as _Masked
 from thegeodesy import earth as _earth
+from thegeodesy import gravity as _gravity
 from thegeodesy import u as _shared
 
-try:
-    from scipy.integrate import trapezoid as trapz
-except Exception:
-    from numpy import trapz
 from pygeoid.conventions import units as u
 from pygeoid.conventions.constants import G
 from pygeoid.reductions._atmosphere import _grs80_mgal, _pz90_mgal, _wenzel_mgal
@@ -108,6 +105,7 @@ def iag_atm_corr_sph(
     density_function : callable
         Receives all sample heights as a one-dimensional length quantity
         and returns the corresponding densities in kg/m³ or equivalent units.
+        A scalar density specifies a uniform atmosphere.
     height : ~pygeoid.conventions.units.Quantity
         Scalar station height above sea level, in metres or equivalent units.
     height_max : ~pygeoid.conventions.units.Quantity
@@ -121,11 +119,16 @@ def iag_atm_corr_sph(
     -------
     ~pygeoid.conventions.units.Quantity
         Scalar correction in mGal, positive for a positive mass above the station.
+        Equal heights give zero for finite densities. A masked height
+        or density masks the correction.
 
     Raises
     ------
     ~astropy.units.UnitConversionError
         If the returned densities have incompatible units.
+    ValueError
+        If distinct sample heights produce indistinguishable radii or
+        the density shape does not match the height grid.
 
     Notes
     -----
@@ -147,7 +150,11 @@ def iag_atm_corr_sph(
 
     Here :math:`G` is the gravitational constant. The trapezoidal rule
     uses the supplied density profile up to ``height_max`` and omits all
-    mass above that height.
+    mass above that height. The mass integral uses increasing radii.
+    To allow for unit conversion, heights within twice the relative
+    machine precision of binary64 are treated as equal.
+    Reversing the limits gives a signed integral evaluated at the
+    original station radius.
 
     References
     ----------
@@ -169,13 +176,59 @@ def iag_atm_corr_sph(
     >>> print(f"{correction:.6f}")
     0.840033 mGal
     """
+    # Form the grid in double precision even if the station height is
+    # float32. Keep the radii independent of any in-place callback edits.
+    masked = getattr(height, "mask", False) | getattr(height_max, "mask", False)
+    start = _promote(getattr(height, "unmasked", height))
+    stop = _promote(getattr(height_max, "unmasked", height_max))
+    heights = np.linspace(start, stop, samples)
     reference_radius = 6_378_000 * u.m
-    heights = np.linspace(height, height_max, samples)
-    layer_radii = reference_radius + heights
-    integrand = density_function(heights) * layer_radii**2
-    mass = 4 * np.pi * trapz(integrand.to_value(u.kg / u.m), heights.to_value(u.m))
+    station = (reference_radius + start).to_value(u.m)
+    radii = (reference_radius + heights).to_value(u.m)
 
-    return G * (mass * u.kg) / (reference_radius + height) ** 2
+    profile = density_function(_Masked(heights, mask=True) if masked else heights)
+    if not isinstance(profile, u.Quantity):
+        raise u.UnitConversionError("Expected a density in mass per volume")
+    values = _promote(profile).to_value(u.kg / u.m**3)
+    density = np.broadcast_to(np.asarray(values), radii.shape)
+    if masked or np.any(getattr(values, "mask", False)):
+        return _Masked(0 * u.mGal, mask=True)
+
+    # Allow rounding in equivalent lengths expressed in different units.
+    lower, upper = start.to_value(u.m), stop.to_value(u.m)
+    if np.isnan(density).any() or np.isnan(lower) or np.isnan(upper):
+        result = np.nan * u.mGal
+    elif radii.size < 2 or np.isclose(
+        lower, upper, rtol=2 * np.finfo(float).eps, atol=0
+    ):
+        result = 0 * u.mGal
+    else:
+        result = _shell_correction(radii, density, station, reverse=upper < lower)
+    if any(isinstance(q, _Masked) for q in (height, height_max, profile)):
+        return _Masked(result, mask=False)
+    return result
+
+
+def _promote(quantity):
+    """Convert real quantities to at least binary64 before scaling units."""
+    if quantity.dtype.kind not in "iuf":
+        raise ValueError("Expected real heights and densities")
+    return quantity.astype(np.result_type(quantity.dtype, np.float64), copy=False)
+
+
+def _shell_correction(radii, density, station, *, reverse):
+    """Integrate SI samples and evaluate the correction at the station."""
+
+    # A reversed integration interval changes the sign of the mass.
+    if reverse:
+        radii, density = radii[::-1], density[::-1]
+    shell = _gravity.shell_mass(radii * _shared.m, density * _shared.kg / _shared.m**3)
+    correction = _gravity.mass_correction(
+        -shell.mass if reverse else shell.mass,
+        evaluation_radius=station * _shared.m,
+        gravitational_constant=G.si.value * _shared.m**3 / (_shared.kg * _shared.s**2),
+    )
+    return correction.m_as(_shared.mGal) * u.mGal
 
 
 @u.quantity_input
