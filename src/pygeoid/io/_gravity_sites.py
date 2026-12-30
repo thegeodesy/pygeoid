@@ -1,13 +1,12 @@
 """Reconstruct reporting sites from dated reference marks and measured ties."""
 
-from dataclasses import replace
 from math import isclose
 
 import numpy as np
 from thegeodesy import u
 from thegeodesy.data.records import scientific_record
 from thegeodesy.referencing import Epoch
-from thegeodesy.referencing.stations import HeightAboveMark, LocalTie, StationHistory
+from thegeodesy.referencing.stations import HeightAboveMark, StationHistory
 
 
 def _label(key):
@@ -31,21 +30,7 @@ def _solution(mark):
     if not isinstance(history, StationHistory) or not isinstance(ties, tuple):
         raise ValueError("Expected a station history and ordered local ties")
     _time(history.segments[0].start)
-    if not ties:
-        return history
-
-    segments = []
-    for segment, tie in zip(history.segments, ties, strict=True):
-        if not isinstance(tie, LocalTie):
-            raise ValueError("Expected a Cartesian tie for each station segment")
-        # Validate target minus reference at the measurement epoch. Carry
-        # the displacement back to the coordinate epoch so the velocity
-        # acts only once when the target is propagated to the reading.
-        target = tie.apply(segment.at(tie.epoch))
-        p = segment.site.position
-        site = replace(target, position=replace(p, xyz=p.xyz + tie.delta))
-        segments.append(replace(segment, site=site))
-    return StationHistory(segments)
+    return history.apply_ties(ties, common_motion=True) if ties else history
 
 
 def _bind(registry, key, value):
