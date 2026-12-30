@@ -22,6 +22,70 @@ def test_ussa1976_density():
             test_density.value, decimal=5)
 
 
+def test_ussa_density_grid_and_tabulated_pressures():
+    # Replay the one-dimensional PyGeoid calculation before delegation.
+    # The 47 km entry belongs to the lower layer. Just above it the
+    # printed base pressure (110.90 Pa) differs from continuous pressure.
+    heights = np.array([[-5, 0, 11], [47, 47.00001, 84.852]])
+    expected = [
+        [1.9304659759615757, 1.2249991558877122, 0.36391777591155783],
+        [0.0014275182292262157, 0.001427449548179629, 6.957842735369473e-6],
+    ]
+
+    density = atm.ussa76_density(heights * u.km)
+
+    assert isinstance(density, u.Quantity)
+    assert density.shape == (2, 3) and density.unit == u.kg / u.m**3
+    # Allow rounding of the height conversion and the pressure powers.
+    np.testing.assert_allclose(density.value, expected, rtol=1e-14)
+    for index in np.ndindex(heights.shape):
+        scalar = atm.ussa76_density(heights[index] * 1000 * u.m)
+        assert scalar.shape == (1,)
+        np.testing.assert_allclose(scalar.value[0], density.value[index], rtol=1e-14)
+
+
+@pytest.mark.parametrize(
+    "heights",
+    [
+        np.array([11, 71], dtype=np.float16) * u.km,
+        np.array([-12, 84.852], dtype=np.float32) * u.km,
+        u.Quantity([1, 10, 70], u.m, dtype=np.uint16),
+    ],
+)
+def test_ussa_unit_conversion(heights):
+    expected = atm.ussa76_density(heights.astype(np.float64))
+    np.testing.assert_array_equal(atm.ussa76_density(heights), expected)
+
+
+def test_ussa_layer_in_centimetres():
+    # Conversion via kilometres could move the boundary up by one ulp.
+    np.testing.assert_array_equal(
+        atm.ussa76_density(4_700_000 * u.cm), atm.ussa76_density(47 * u.km)
+    )
+
+
+def test_ussa_legacy_extrapolation_and_missing_values():
+    from astropy.utils.masked import Masked
+
+    heights = Masked([-12000, -6000, np.nan, 90000] * u.m, mask=[0, 0, 0, 1])
+    density = atm.ussa76_density(heights)
+
+    # Values below -5 km are a legacy extrapolation. Allow rounding in
+    # the power law relative to the original sea-level calculation.
+    np.testing.assert_array_equal(density.mask, heights.mask)
+    np.testing.assert_allclose(
+        density.unmasked.value[:2], [3.3956186057442475, 2.1025919998182627], rtol=1e-14
+    )
+    assert np.isnan(density.unmasked.value[2])
+
+    with pytest.raises(ValueError, match="84852"):
+        atm.ussa76_density([0, np.nextafter(84852.0, np.inf)] * u.m)
+    with pytest.raises(u.UnitsError, match="alt_arr"):
+        atm.ussa76_density(3 * u.s)
+    with pytest.raises(ValueError, match="real"):
+        atm.ussa76_density((3 + 1j) * u.m)
+
+
 def test_iag_default_samples():
     def vacuum(heights):
         assert heights.shape == (10_000,)
