@@ -10,6 +10,7 @@ from thegeodesy.metrology import Quantity
 
 from pygeoid import u
 from pygeoid.io import _catalogue, datasets, read_colorado_land, read_gravd_ms05
+from pygeoid.io.regional import inspect_records
 
 LAND = (
     " 39.125 253.875 1980.50 979010.125 0042 9999\n"
@@ -47,6 +48,9 @@ def test_survey_identity_and_gravity_interpretation(original):
     assert data.year_codes == ("9999", "1984", "1971")
     assert data.years == (None, 1984, 1971)
     assert r.gravity.ids == ("0042/1", "0042/2", "9999/3")
+    assert inspect_records("colorado.land", path) == dict(
+        records=3, groups=2, unknown_years=1, gravity_mGal=979010.125
+    )
     assert not any(r.gravity.mask)
     np.testing.assert_array_equal(
         r.latitude.nominal.m_as(u.deg), [39.125, 39.125, 38.875]
@@ -89,13 +93,19 @@ def test_survey_identity_and_gravity_interpretation(original):
         "1 2 3 4 5 199?",
         "nan 2 3 4 5 1984",
         "91 2 3 4 5 1984",
+        "1 360 3 4 5 1984",
+        "1 -105 3 4 5 1984",
         "1 362 3 4 5 1984",
         "1 2 3 -4 5 1984",
     ],
 )
 def test_bad_land_record(original, row):
+    path = original(LAND + row + "\n")
+
     with pytest.raises(ValueError):
-        read_colorado_land(original(LAND + row + "\n"))
+        read_colorado_land(path)
+    with pytest.raises(ValueError):
+        inspect_records("colorado.land", path)
 
 
 def test_unpaired_units_or_metadata(original):
@@ -162,6 +172,9 @@ def test_ms05_identity_precision_and_processing(original):
 
     # A floating-point conversion would merge the first two labels.
     assert float(data.time_labels[0]) == float(data.time_labels[1])
+    assert inspect_records("colorado.ms05", path) == dict(
+        records=3, groups=2, gravity_mGal=978050.0125
+    )
     assert data.block == "MS05"
     assert data.line_ids == ("005", "005", "105")
     assert data.time_labels == (
@@ -209,8 +222,10 @@ def test_ms05_identity_precision_and_processing(original):
     [
         HEADER,
         AIR.replace("g (mGal)", "g (Gal)"),
+        AIR.replace("g (mGal)", "g (mGal),extra"),
         AIR.replace("MS05,", "MS03,", 1),
         AIR.replace("005,", "5.,", 1),
+        AIR.replace("005,", ",", 1),
         AIR.replace("005,", "", 1),
         AIR.replace("20160901", "20160931"),
         AIR.replace("010203001", "010263001"),
@@ -221,12 +236,62 @@ def test_ms05_identity_precision_and_processing(original):
         AIR.replace("010203001", "01020300X"),
         AIR.replace("6000.125", "inf"),
         AIR.replace("978050.0125", ""),
+        AIR.replace("978050.0125", "0"),
         AIR.replace("37.75", "100.0"),
     ],
 )
 def test_malformed_ms05(original, text):
+    path = original(text, "colorado.ms05")
+
     with pytest.raises(ValueError):
-        read_gravd_ms05(original(text, "colorado.ms05"))
+        read_gravd_ms05(path)
+    with pytest.raises(ValueError):
+        inspect_records("colorado.ms05", path)
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize(
+    "profile, text, reader",
+    [
+        ("colorado.land", LAND, read_colorado_land),
+        ("colorado.ms05", AIR, read_gravd_ms05),
+    ],
+)
+def test_colorado_record_endings(original, ending, profile, text, reader):
+    payload = text.replace("\n", ending)
+    path = original(payload, profile)
+
+    data = reader(path)
+    controls = inspect_records(profile, path)
+
+    readings = data.readings.gravity
+    assert controls["records"] == len(readings.ids) == 3
+    assert controls["groups"] == 2
+    assert controls["gravity_mGal"] == readings.values.nominal.m_as(u.mGal)[0]
+    assert path.read_bytes() == payload.encode("ascii")
+
+
+def test_ms05_midnight_preserves_day_and_milliseconds(original):
+    text = AIR.replace("20160901010203000", "20160901235959999").replace(
+        "20160901010203001", "20160902000000000"
+    )
+    path = original(text, "colorado.ms05")
+
+    data = read_gravd_ms05(path)
+    controls = inspect_records("colorado.ms05", path)
+
+    assert data.time_labels[:2] == ("20160901235959999", "20160902000000000")
+    assert controls["records"] == 3
+
+
+@pytest.mark.parametrize("label", ["20160901240000000", "20160901240000001"])
+def test_ms05_reject_hour_24(original, label):
+    path = original(AIR.replace("20160901010203000", label, 1), "colorado.ms05")
+
+    with pytest.raises(ValueError, match=label):
+        read_gravd_ms05(path)
+    with pytest.raises(ValueError, match=label):
+        inspect_records("colorado.ms05", path)
 
 
 def test_wrong_edition_and_newlines(original):
@@ -242,7 +307,10 @@ def test_wrong_edition_and_newlines(original):
 
 def test_nominal_sample_rate_preserves_gaps(original):
     text = AIR.replace("010203001", "010209001")
-    data = read_gravd_ms05(original(text, "colorado.ms05"))
+    path = original(text, "colorado.ms05")
+    data = read_gravd_ms05(path)
+
+    assert inspect_records("colorado.ms05", path)["records"] == 3
     assert len(data.readings.gravity.ids) == 3
     assert data.time_labels[1] == "20160901010209001"
 

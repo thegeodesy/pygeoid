@@ -27,6 +27,21 @@ def _edition(key):
     return next(d for d in datasets("colorado") if (d.file.id, d.file.edition) == key)
 
 
+def _ascii_digits(value):
+    return isinstance(value, str) and value.isascii() and value.isdigit()
+
+
+def _check_land_metadata(survey, year, row):
+    if not _ascii_digits(survey):
+        raise ValueError(f"Invalid survey ID on land row {row}")
+    if (
+        not _ascii_digits(year)
+        or len(year) != 4
+        or (year != "9999" and not "1000" <= year <= "2021")
+    ):
+        raise ValueError(f"Invalid year on land row {row}")
+
+
 @dataclass(frozen=True, slots=True)
 class ColoradoLand:
     """Terrestrial readings and survey metadata in original row order.
@@ -57,21 +72,9 @@ class ColoradoLand:
         for index, (key, survey, year) in enumerate(
             zip(ids, self.survey_ids, self.year_codes, strict=True), 1
         ):
-            if (
-                not isinstance(survey, str)
-                or not survey.isascii()
-                or not survey.isdigit()
-                or key != f"{survey}/{index}"
-            ):
+            _check_land_metadata(survey, year, index)
+            if key != f"{survey}/{index}":
                 raise ValueError(f"Invalid survey ID on land row {index}")
-            if (
-                not isinstance(year, str)
-                or not year.isascii()
-                or not year.isdigit()
-                or len(year) != 4
-                or (year != "9999" and not "1000" <= year <= "2021")
-            ):
-                raise ValueError(f"Invalid year on land row {index}")
 
     @property
     def years(self):
@@ -118,8 +121,9 @@ def read_colorado_land(path):
     -------
     ColoradoLand
         Survey IDs, years and paired readings. Observation IDs combine
-        the survey label with the one-based file row. Uncertainties and
-        permanent tide convention remain unknown.
+        the original survey label, including leading zeros, with the
+        one-based file row. The year code 9999 denotes an unknown year.
+        Uncertainties and permanent tide convention remain unknown.
 
     Raises
     ------
@@ -166,14 +170,36 @@ def read_colorado_land(path):
 _MS05_HEADER = "block,line,time(YYYYMMDDHHMMSS.SSS),lat(deg),lon(deg),h(m),g (mGal)"
 
 
+def _ms05_id(line, label):
+    if not _ascii_digits(line):
+        raise ValueError(f"Invalid MS05 flight line {line!r}")
+    if not _ascii_digits(label) or len(label) != 17:
+        raise ValueError(f"Expected 17 digits in the MS05 timestamp {label!r}")
+
+    # Validate the original civil fields without rolling hour 24 into tomorrow.
+    try:
+        datetime(
+            int(label[:4]),
+            int(label[4:6]),
+            int(label[6:8]),
+            int(label[8:10]),
+            int(label[10:12]),
+            int(label[12:14]),
+            int(label[14:]) * 1000,
+        )
+    except ValueError as exc:
+        raise ValueError(f"Invalid MS05 timestamp {label} on line {line}") from exc
+    return f"{line}/{label}"
+
+
 @dataclass(frozen=True, slots=True)
 class GravDMS05:
     """Airborne readings with the original block, line and time identifiers.
 
     Each of `line_ids` and `time_labels` holds one text field per reading.
     The 17 digits YYYYMMDDHHMMSSsss include three millisecond digits.
-    The labels have no implicit time scale. Observation IDs combine line
-    and time, so two lines may share a time label.
+    Hours run from 00 to 23. The labels have no implicit time scale.
+    Observation IDs combine line and time, so two lines may share a label.
     """
 
     readings: GravitySurvey
@@ -197,18 +223,7 @@ class GravDMS05:
         if len(self.line_ids) != len(ids) or len(self.time_labels) != len(ids):
             raise ValueError("Expected one line and time per observation")
         for key, line, label in zip(ids, self.line_ids, self.time_labels, strict=True):
-            if not isinstance(line, str) or not line.isascii() or not line.isdigit():
-                raise ValueError("Invalid MS05 flight line")
-            if (
-                not isinstance(label, str)
-                or not label.isascii()
-                or not label.isdigit()
-                or len(label) != 17
-            ):
-                raise ValueError("Expected 17 digits in the MS05 time field")
-            # Check civil fields without assigning a scale or rounding the label.
-            datetime.fromisoformat(f"{label[:8]}T{label[8:14]}.{label[14:]}")
-            if key != f"{line}/{label}":
+            if key != _ms05_id(line, label):
                 raise ValueError("MS05 line or time does not match the observation ID")
 
 
@@ -232,8 +247,9 @@ def read_gravd_ms05(path):
     Raises
     ------
     OSError, ValueError
-        For an inaccessible or altered file, invalid fields or a repeated
-        observation ID.
+        For an inaccessible or altered file, invalid fields (including
+        civil dates and times) or a repeated pair of flight line and
+        exact 17-digit time label. Different lines may share a label.
 
     Notes
     -----
@@ -241,7 +257,8 @@ def read_gravd_ms05(path):
     The rate is nominal. Time gaps are preserved without interpolation.
     No further processing is applied. The header shows a decimal point
     before the milliseconds but the data contain uninterrupted digits.
-    Preserve them as text without conversion to floating point or UTC.
+    Hours run from 00 to 23. Midnight is 00:00:00.000 on the new date.
+    Preserve the digits as text without conversion to floating point or UTC.
 
     References
     ----------
