@@ -10,9 +10,9 @@ from thegeodesy.gravity import (
     LevelEllipsoid,
     harmonic_field,
     normal_gravity,
+    subtract_normal_zonals,
 )
 from thegeodesy.metrology import magnitude_in
-from thegeodesy.numerics import Harmonics, harmonic_index
 
 from pygeoid.models import GravityModel, ModelEvaluation, evaluate_model
 
@@ -71,21 +71,17 @@ class HarmonicReduction:
 
 
 def _residual(model, reference):
-    c = model.coefficients.cosine.copy()
-    scale = (reference.gm / model.gm).to_base_units().magnitude
-    ratio = (reference.a / model.radius).to_base_units().magnitude
-    if model.first_degree == 0:
-        # Retain the difference of nearly equal gravitational parameters.
-        if c[0] == 1:
-            c[0] = ((model.gm - reference.gm) / model.gm).to_base_units().magnitude
-        else:
-            c[0] -= scale
-    for n in range(2, min(model.degree, 10) + 1, 2):
-        if n >= model.first_degree:
-            c[harmonic_index(n, 0)] += (
-                scale * ratio**n * reference.zonal(n) / np.sqrt(2 * n + 1)
-            )
-    return Harmonics(c, model.coefficients.sine)
+    last = min(model.degree, 10)
+    if model.first_degree > last:
+        return model.coefficients
+    return subtract_normal_zonals(
+        model.coefficients,
+        gm=model.gm,
+        reference_radius=model.radius,
+        field=reference,
+        min_degree=model.first_degree,
+        max_degree=last,
+    )
 
 
 def harmonic_reduction(

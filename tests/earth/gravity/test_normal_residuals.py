@@ -57,6 +57,40 @@ def test_small_gravitational_parameter_difference():
     )
 
 
+def test_explicit_zero_monopole_and_absent_monopole():
+    coefficients = normal_coefficients()
+    coefficients[0, 0, 0] = 0
+    model = field(coefficients)
+
+    full = harmonic_reduction(model, *SITES, reference=GRS80)
+    band = harmonic_reduction(model.select(min_degree=1), *SITES, reference=GRS80)
+
+    # Only the full series subtracts the reference monopole. Allow rounding
+    # of GM/r, but require exact cancellation of every retained zonal.
+    expected = -GM / RADIUS
+    np.testing.assert_allclose(
+        full.disturbing.potential.m_as(expected.units), expected.magnitude, rtol=5e-16
+    )
+    np.testing.assert_array_equal(band.disturbing.potential.magnitude, np.zeros(3))
+
+
+@pytest.mark.parametrize("first_degree", [0, 10, 11, 12])
+def test_normal_subtraction_stops_at_degree_ten(first_degree):
+    coefficients = np.zeros((2, 13, 13))
+    coefficients[:, :11, :11] = normal_coefficients()
+    coefficients[0, 12, 0] = 2.0**-30
+    model = field(coefficients).select(min_degree=first_degree)
+
+    result = harmonic_reduction(model, 90 * u.deg, 0 * u.deg, RADIUS, reference=GRS80)
+
+    # At the north pole the surviving fully normalised P12,0 equals sqrt(25).
+    # Allow round-off over twelve recurrence steps.
+    expected = 5 * coefficients[0, 12, 0] * GM / RADIUS
+    np.testing.assert_allclose(
+        result.disturbing.potential.m_as(expected.units), expected.magnitude, rtol=5e-15
+    )
+
+
 def test_degree_bands_subtract_reference_and_apply_datum_only_once():
     model = field(normal_coefficients())
 
