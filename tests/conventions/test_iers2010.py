@@ -1,7 +1,9 @@
+import pickle
 from decimal import Decimal
 
 import astropy.units as u
 import numpy as np
+import pytest
 from astropy.uncertainty import Distribution
 from astropy.utils.masked import Masked
 from thegeodesy import u as shared
@@ -132,6 +134,37 @@ def test_updated_geoid_potential():
     assert iers2010.W0_IHRF is geoid
     # The 2017 update to W0 left the tabulated scale factor unchanged.
     assert iers2010.R0.to_value(u.m) == 6_363_672.6
+
+
+@pytest.mark.parametrize(
+    ("constant", "old_name"),
+    [
+        (
+            iers2010.W0,
+            "Potential of the geoid (TCG-compatible, zero tide; same as the IHRF "
+            "conventional W0 value from IAG 2015 Resolution No. 1)",
+        ),
+        (iers2010.R0, "Geopotential scale factor GM_earth / W0 (TCG-compatible)"),
+    ],
+)
+def test_saved_constant_si_lookup(monkeypatch, constant, old_name):
+    # Reproduce the display names stored by 0.0.6 in a separate registry.
+    with monkeypatch.context() as previous:
+        previous.setattr(iers2010.IERS2010, "_registry", {})
+        saved = iers2010.IERS2010(
+            constant.abbrev,
+            old_name,
+            constant.value,
+            constant.unit,
+            constant.uncertainty,
+            system="si",
+        )
+        data = pickle.dumps(saved)
+
+    restored = pickle.loads(data)
+    assert restored.name == old_name
+    assert restored.si is constant
+    assert constant.name != old_name
 
 
 def test_l2_shida_number():

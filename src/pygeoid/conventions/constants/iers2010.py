@@ -101,6 +101,19 @@ l2 = _standard("l2", "Nominal degree 2 Shida number l2")
 DEGREE2_LOVE_NUMBERS = {"k": k2, "l": l2, "h": h2}
 k20 = _standard("k20", "Nominal degree 2 Love number k20")
 
+# Astropy looks up .si by the display name stored in a pickle. These
+# labels from PyGeoid 0.0.6 serve only as keys for the current definitions.
+for _old_name, _current in (
+    (
+        "Potential of the geoid (TCG-compatible, zero tide; same as the IHRF "
+        "conventional W0 value from IAG 2015 Resolution No. 1)",
+        W0,
+    ),
+    ("Geopotential scale factor GM_earth / W0 (TCG-compatible)", R0),
+):
+    IERS2010._registry[_old_name.lower()] = IERS2010._registry[_current.name.lower()]
+del _old_name, _current
+
 # Preserve exact magnitudes in the two catalogue units without converting
 # kilometre-based values to SI and back.
 _GM_UNITS = {
