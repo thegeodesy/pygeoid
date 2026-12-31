@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from decimal import Context, Decimal, localcontext
 from numbers import Integral
 from types import MappingProxyType
 
@@ -9,7 +10,7 @@ import numpy as np
 from thegeodesy import u
 from thegeodesy.conventions import tide_system
 from thegeodesy.metrology import magnitude_in
-from thegeodesy.numerics import Harmonics, harmonic_size
+from thegeodesy.numerics import Harmonics, harmonic_index, harmonic_size
 
 
 def _label(name):
@@ -200,6 +201,106 @@ class GravityModel:
         from ._evaluation import convert_tide
 
         return convert_tide(self, target, amplitude=amplitude, k20=k20)
+
+    def with_reference(self, *, gm, radius):
+        """Express the same static field with supplied expansion constants.
+
+        Parameters
+        ----------
+        gm : pint.Quantity
+            Positive scalar gravitational parameter in m³/s² or equivalent.
+        radius : pint.Quantity
+            Positive scalar expansion radius in metres or equivalent.
+
+        Returns
+        -------
+        GravityModel
+            Rescaled coefficients and standard errors with retained source
+            and conventions. The constants are treated as exact. The
+            original model is returned if both constants are unchanged.
+
+        Raises
+        ------
+        TypeError
+            If a constant lacks units from the shared registry.
+        ValueError
+            If either constant is invalid or a nonzero coefficient or
+            standard error cannot be represented at the new reference.
+
+        Notes
+        -----
+        The potential at degree n is proportional to GM times R raised
+        to n. Preserving this product with each coefficient requires
+        multiplying both coefficients and standard errors by
+        :math:`(GM_{old}/GM_{new})(R_{old}/R_{new})^n`.
+        This changes neither the tide system nor the reference frame.
+
+        Examples
+        --------
+        >>> from pygeoid import u
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> from thegeodesy.numerics import Harmonics
+        >>> model = GlobalGravityModel(name="Example", body="Earth",
+        ...     coefficients=Harmonics([1, 0, 0.02], [0, 0, 0]),
+        ...     gm=4e14*u.m**3/u.s**2, radius=6000*u.km, tide_system=None)
+        >>> other = model.with_reference(gm=model.gm, radius=3000*u.km)
+        >>> other.coefficients.cosine.tolist()
+        [1.0, 0.0, 0.04]
+        """
+        gm = _constant(gm, u.m**3 / u.s**2)
+        radius = _constant(radius, u.m)
+        if gm == self.gm and radius == self.radius:
+            return self
+
+        def ratio(a, b):
+            am, ae = np.frexp(a.magnitude)
+            bm, be = np.frexp(b.magnitude)
+            mantissa = Decimal.from_float(float(am)) / Decimal.from_float(float(bm))
+            return mantissa, int(ae) - int(be)
+
+        # Rounding a near-unity radius ratio to binary64 before exponentiation
+        # can distort the small change at high degree. Use guard digits once
+        # per degree and a separate binary exponent for extreme references.
+        factors = []
+        with localcontext(Context(prec=36)):
+            factor, exponent = ratio(self.gm, gm)
+            radial, radial_exp = ratio(self.radius, radius)
+            for _ in range(self.degree + 1):
+                if factor >= 1:
+                    factor /= 2
+                    exponent += 1
+                elif factor < Decimal("0.5"):
+                    factor *= 2
+                    exponent -= 1
+                factors.append((float(factor), exponent))
+                factor *= radial
+                exponent += radial_exp
+
+        def rescale(series):
+            channels = []
+            for values in (series.cosine, series.sine):
+                out = np.empty_like(values)
+                for n, (mantissa, exp) in enumerate(factors):
+                    lo, hi = harmonic_index(n, 0), harmonic_size(n)
+                    chunk = values[lo:hi]
+                    m, e = np.frexp(chunk)
+                    with np.errstate(over="ignore", under="ignore"):
+                        result = np.ldexp(m * mantissa, e.astype(np.int64) + exp)
+                    if np.any(~np.isfinite(result)) or np.any(
+                        (chunk != 0) & (result == 0)
+                    ):
+                        raise ValueError(f"Unrepresentable coefficient at degree {n}")
+                    out[lo:hi] = result
+                channels.append(out)
+            return Harmonics(*channels)
+
+        return replace(
+            self,
+            gm=gm,
+            radius=radius,
+            coefficients=rescale(self.coefficients),
+            errors={key: rescale(value) for key, value in self.errors.items()},
+        )
 
     def select(self, *, min_degree=None, max_degree=None):
         """Select an inclusive band without changing the source coefficients.
