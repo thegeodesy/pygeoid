@@ -327,3 +327,149 @@ def test_crossed_edition_or_vertical_reference(original):
     other = replace(r.height.reference, datum="other frame")
     with pytest.raises(ValueError, match="IGS08"):
         replace(flight, readings=replace(r, height=replace(r.height, reference=other)))
+
+
+@pytest.mark.parametrize(
+    "key, text, reader",
+    [
+        ("colorado.land", LAND, read_colorado_land),
+        ("colorado.ms05", AIR, read_gravd_ms05),
+    ],
+)
+@pytest.mark.parametrize("ambiguous", [False, True], ids=["retired", "conflict"])
+def test_unsupported_path_reader_edition(
+    original, monkeypatch, key, text, reader, ambiguous
+):
+    path = original(text, key)
+    current = next(d for d in datasets() if d.file.id == key)
+    revised = replace(current, file=replace(current.file, edition="revised"))
+    active = (current, replace(current, role="other")) if ambiguous else (revised,)
+    monkeypatch.setattr(_catalogue, "_DATASETS", active)
+
+    # Even identical bytes cannot select another edition by ID alone.
+    with pytest.raises(ValueError, match=f"Unsupported Colorado reader edition.*{key}"):
+        reader(path)
+
+
+@pytest.mark.parametrize(
+    "key, text, reader",
+    [
+        ("colorado.land", LAND, read_colorado_land),
+        ("colorado.ms05", AIR, read_gravd_ms05),
+    ],
+)
+@pytest.mark.parametrize(
+    "note",
+    [
+        " Original bytes retained.",
+        " ",
+        " Copied {source.filename} at 12:00 UTC.",
+        " Archived at archive/original.dat.",
+        " Archived at archive/mGal/original.dat.",
+        " Source: archive/UTC/{source.filename}.",
+        " Original mGal values retained.",
+        " Original time labels retained.",
+        " Copy verified. Source checked.",
+        " SHA-256 verified.",
+    ],
+)
+def test_processing_provenance(original, key, text, reader, note):
+    data = reader(original(text, key))
+    readings = data.readings
+    processing = readings.processing + note.format(source=readings.source)
+    annotated = replace(readings, processing=processing)
+
+    assert replace(data, readings=annotated).readings is annotated
+
+
+@pytest.mark.parametrize(
+    "key, text, reader, field",
+    [
+        ("colorado.land", LAND, read_colorado_land, "survey IDs"),
+        ("colorado.ms05", AIR, read_gravd_ms05, "line IDs"),
+    ],
+)
+def test_identifier_provenance(original, key, text, reader, field):
+    data = reader(original(text, key))
+    readings = data.readings
+    note = f" Original {field} retained."
+    annotated = replace(readings, processing=readings.processing + note)
+
+    assert replace(data, readings=annotated).readings is annotated
+
+
+@pytest.mark.parametrize(
+    "key, text, reader, expected, conflicting",
+    [
+        ("colorado.land", LAND, read_colorado_land, "orthometric", "ellipsoidal"),
+        ("colorado.ms05", AIR, read_gravd_ms05, "ellipsoidal", "orthometric"),
+    ],
+)
+def test_retained_heights_match_the_survey(
+    original, key, text, reader, expected, conflicting
+):
+    data = reader(original(text, key))
+    readings = data.readings
+
+    def annotated(kind):
+        note = f" Original {kind} heights retained."
+        return replace(readings, processing=readings.processing + note)
+
+    retained = annotated(expected)
+    assert replace(data, readings=retained).readings is retained
+    with pytest.raises(ValueError, match="gravity"):
+        replace(data, readings=annotated(conflicting))
+
+
+@pytest.mark.parametrize(
+    "key, text, reader, convention, conflicts",
+    [
+        (
+            "colorado.land",
+            LAND,
+            read_colorado_land,
+            "Column 4 interpreted as observed gravity in mGal",
+            ("Column 4 is a free-air anomaly.", "Heights are ellipsoidal."),
+        ),
+        (
+            "colorado.ms05",
+            AIR,
+            read_gravd_ms05,
+            "maximum median debiasing and resampling at 1 Hz",
+            ("Resampled at 2 Hz.", "Time labels are UTC."),
+        ),
+    ],
+)
+def test_conflicting_processing(original, key, text, reader, convention, conflicts):
+    data = reader(original(text, key))
+    readings = data.readings
+    concise = replace(readings, processing=f"Source checked. {convention}.")
+    assert replace(data, readings=concise).readings is concise
+
+    for description in (
+        f"Not {convention}.",
+        *conflicts,
+        *(f"{readings.processing} {claim}" for claim in conflicts),
+    ):
+        with pytest.raises(ValueError, match="gravity"):
+            replace(data, readings=replace(readings, processing=description))
+
+
+@pytest.mark.parametrize(
+    "key, text, reader",
+    [
+        ("colorado.land", LAND, read_colorado_land),
+        ("colorado.ms05", AIR, read_gravd_ms05),
+    ],
+)
+def test_lost_reader_conventions(original, key, text, reader):
+    data = reader(original(text, key))
+    with pytest.raises(ValueError, match="gravity"):
+        replace(data, readings=replace(data.readings, processing="unspecified"))
+    height = data.readings.height
+    other = replace(height.reference, datum="unspecified")
+    with pytest.raises(ValueError, match="orthometric|ellipsoidal"):
+        replace(
+            data,
+            readings=replace(data.readings, height=replace(height, reference=other)),
+        )
