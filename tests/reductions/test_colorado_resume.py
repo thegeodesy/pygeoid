@@ -150,7 +150,8 @@ def _execute(root, run, mode, pin, expected_import, tear_result=""):
     assert Path.cwd() != root
     digest = _verify_inputs(root)
     if mode == "resume":
-        state = progress.resume(root, digest, run, pin)
+        # Only a torn first write can be resumed without a checkpoint.
+        state = progress.resume(root, digest, run, pin or None)
     else:
         if mode not in ("start", "interrupt") or os.path.lexists(root / "table1"):
             raise ValueError("Expected a fresh job")
@@ -195,7 +196,7 @@ def _execute(root, run, mode, pin, expected_import, tear_result=""):
         print(state.sha256, flush=True)
 
 
-def _invoke(root, run, mode="start", pin="", *, tear_result=""):
+def _invoke(root, run, mode="start", pin=None, *, tear_result=""):
     return subprocess.run(
         [
             sys.executable,
@@ -204,7 +205,7 @@ def _invoke(root, run, mode="start", pin="", *, tear_result=""):
             str(root),
             run,
             mode,
-            pin,
+            "" if pin is None else pin,
             str(Path(pygeoid.__file__).resolve()),
             tear_result,
         ],
@@ -214,14 +215,14 @@ def _invoke(root, run, mode="start", pin="", *, tear_result=""):
     )
 
 
-def _process(root, run, mode="start", pin=""):
+def _process(root, run, mode="start", pin=None):
     call = _invoke(root, run, mode, pin)
     assert call.returncode == (75 if mode == "interrupt" else 0), call.stderr
     trace = call.stdout.splitlines()
     if mode == "interrupt":
         assert trace[::2] == ["land", "ms05"] and len(trace) == 3
         return trace[1]
-    assert trace[::2] == (UNITS[1:] if mode == "resume" else UNITS)
+    assert trace[::2] == (UNITS[1:] if mode == "resume" and pin else UNITS)
     state = progress.verify_inventory(root, JOB, run, trace[-1])
     assert [entry.unit for entry in state.outputs] == UNITS
     assert all(entry.elapsed_ns > 0 for entry in state.outputs)
@@ -421,6 +422,21 @@ def test_linked_report_inputs_leave_pending_write_intact(tmp_path, link):
     assert _snapshot(root) == saved
 
 
+def test_resume_interrupted_first_write_without_a_checkpoint(tmp_path):
+    root = tmp_path / "job"
+    _prepare(root)
+    first = _invoke(root, "first", tear_result="land")
+    assert first.returncode == 77 and first.stdout.splitlines() == ["land"]
+
+    moved = root.rename(tmp_path / "recovery")
+    resumed = _process(moved, "first", "resume")
+
+    (event,) = resumed.history
+    assert (event.saved, event.first_resumed, event.repeated) == (0, 1, "land")
+    assert event.checkpoint_sha256 is None
+    _check_science(_results(resumed))
+
+
 def test_report_restart_verifies_each_named_input(tmp_path):
     root = tmp_path / "job"
     _prepare(root)
@@ -469,6 +485,11 @@ def test_two_failed_ms05_writes_survive_relocation(tmp_path):
     saved = progress.inspect_progress(root, JOB, "retries")
     assert saved.torn and saved.next_unit == "ms05" and saved.sha256 == pin
     assert len(saved.outputs) == 1 and saved.history == ()
+
+    before = _snapshot(root)
+    unpinned = _invoke(root, "retries", "resume", None)
+    assert unpinned.returncode and "Stale checkpoint" in unpinned.stderr
+    assert not unpinned.stdout and _snapshot(root) == before
 
     second = _invoke(root, "retries", "resume", pin, tear_result="ms05")
     assert second.returncode == 77, second.stderr
