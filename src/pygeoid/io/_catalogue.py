@@ -141,7 +141,7 @@ def _colorado(key, edition, name, size, digest, role, description):
     )
 
 
-_DATASETS = (
+_RETAINED_COLORADO = (
     _colorado(
         "land",
         "ngs-2021",
@@ -180,6 +180,10 @@ _DATASETS = (
         "509 historical GPS/levelling marks, IGS08 and NAVD88 heights. "
         "Distinct from the GSVS17 profile.",
     ),
+)
+
+_DATASETS = (
+    *_RETAINED_COLORADO,
     Dataset(
         "auvergne",
         DatasetFile(
