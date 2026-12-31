@@ -1,8 +1,10 @@
 """Original gravity observations from the NGS Colorado experiment."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+from pathlib import Path
 from typing import ClassVar
 
 import numpy as np
@@ -13,18 +15,80 @@ from thegeodesy.referencing.heights import Height, VerticalReference
 
 from pygeoid.models import GravitySurvey
 
-from ._catalogue import datasets
+from ._catalogue import Dataset, VerifiedDataset, datasets
+from ._editions import _LAND, _MS05, _approved
 
-_LAND = ("colorado.land", "ngs-2021")
-_MS05 = ("colorado.ms05", "median-debiased-1hz")
 _LAND_HEIGHT = VerticalReference(
     "orthometric", "Colorado land MSL (unspecified datum)", None
 )
 _MS05_HEIGHT = VerticalReference("ellipsoidal", "MS05 IGS08", None)
+_LAND_CONVENTION = "Column 4 interpreted as observed gravity in mGal"
+_MS05_CONVENTION = "maximum median debiasing and resampling at 1 Hz"
+_LAND_PROCESSING = (
+    f"{_LAND_CONVENTION} despite the free-air anomaly description in the NGS readme."
+)
+_MS05_PROCESSING = f"GRAV-D MS05 gravity after {_MS05_CONVENTION}."
+
+
+# A location is one opaque token. A copy timestamp describes the copy only.
+_PROVENANCE_NOTE = re.compile(
+    r"Original (?:bytes|mGal values|time labels|values|labels|records"
+    r"|(?:survey|line|observation) IDs|year codes) retained"
+    r"|(?:Source|Original|Copy|Archive|Checksum|SHA-?256) (?:checked|verified|retained)"
+    r"|(?:Archived (?:at|in)|Source:|Source path:|Archive:|Copied from) \S+"
+    r"|Copied \S+(?: (?:to \S+|at \d{2}:\d{2}(?::\d{2})? UTC))?",
+    re.IGNORECASE,
+)
+
+
+def _retains_convention(readings, description, convention):
+    """Accept one full or concise processing clause and only provenance notes."""
+    statements = " ".join(readings.processing.split()).removesuffix(".").split(". ")
+    claims = (description.removesuffix("."), convention)
+    height_note = f"original {readings.height.reference.kind} heights retained"
+    count = 0
+    for statement in statements:
+        if statement in claims:
+            count += 1
+        elif statement.casefold() != height_note and not _PROVENANCE_NOTE.fullmatch(
+            statement
+        ):
+            return False
+    return count == 1
 
 
 def _edition(key):
-    return next(d for d in datasets("colorado") if (d.file.id, d.file.edition) == key)
+    matches = [d for d in datasets("colorado") if (d.file.id, d.file.edition) == key]
+    if len(matches) != 1:
+        raise ValueError(
+            f"Unsupported Colorado reader edition {key!r}: expected one active entry"
+        )
+    return matches[0]
+
+
+def _local_original(path, key):
+    entry = _edition(key)
+    return VerifiedDataset(entry, entry.verify_local(path))
+
+
+def _verified_original(item, key):
+    if not isinstance(item, VerifiedDataset) or not isinstance(item.dataset, Dataset):
+        raise TypeError("Expected a VerifiedDataset with catalogue metadata")
+    entry = _approved(key)
+    if item.dataset != entry:
+        raise ValueError(f"{key[0]}: expected the approved edition and metadata")
+
+    # Both shared verifiers return canonical absolute paths. Refuse a
+    # redirection before verification or while resolving the local name.
+    path = Path(item.path)
+    if path.resolve() != path or entry.verify_local(path) != path:
+        raise ValueError(f"{entry.file.id}: symbolic link in verified input path")
+    return VerifiedDataset(entry, path)
+
+
+def _matches_source(source, key):
+    # Check the saved pin first. Path readers also accept the exact active pin.
+    return source == _approved(key).file or source == _edition(key).file
 
 
 def _ascii_digits(value):
@@ -46,8 +110,20 @@ def _check_land_metadata(survey, year, row):
 class ColoradoLand:
     """Terrestrial readings and survey metadata in original row order.
 
-    `survey_ids` holds the original text labels, including survey 9999.
-    `year_codes` retains the four-digit fields. Use `years` for analysis.
+    Parameters
+    ----------
+    readings : GravitySurvey
+        Land observations with orthometric heights. Retain the land
+        source and the interpretation of column four as observed gravity
+        in mGal. Use separate sentences to record retained values or
+        survey IDs, source or checksum verification (for example,
+        "SHA-256 verified."), or copy and archive locations. A height
+        retention note must refer to orthometric heights. Use a single
+        token for each path, as in "Archived at archive/original.dat."
+    survey_ids : tuple of str
+        Original survey labels, including leading zeros and survey 9999.
+    year_codes : tuple of str
+        Original four-digit fields. Use `years` for analysis.
     """
 
     readings: GravitySurvey
@@ -59,8 +135,10 @@ class ColoradoLand:
             raise TypeError("Expected paired survey readings")
         if self.readings.height.reference != _LAND_HEIGHT:
             raise ValueError("Expected orthometric land heights")
-        if self.readings.source != _edition(_LAND).file:
+        if not _matches_source(self.readings.source, _LAND):
             raise ValueError("Expected the Colorado land edition")
+        if not _retains_convention(self.readings, _LAND_PROCESSING, _LAND_CONVENTION):
+            raise ValueError("Expected the Colorado land gravity interpretation")
         if not isinstance(self.survey_ids, tuple) or not isinstance(
             self.year_codes, tuple
         ):
@@ -82,15 +160,16 @@ class ColoradoLand:
         return tuple(None if code == "9999" else int(code) for code in self.year_codes)
 
 
-def _original(path, key):
-    dataset = _edition(key)
-    verified = dataset.verify_local(path)
-    with verified.open("rb") as stream:
-        data = stream.read(dataset.file.size + 1)
+def _original(item):
+    source = item.dataset.file
+    with item.path.open("rb") as stream:
+        if item.path.resolve() != item.path:
+            raise ValueError(f"{source.id}: symbolic link in verified input path")
+        data = stream.read(source.size + 1)
     # Bind the parsed snapshot even if another writer replaces the file.
-    if sha256(data).hexdigest() != dataset.file.sha256:
-        raise ValueError(f"{dataset.file.id} changed after verification")
-    return dataset.file, data.decode("ascii").splitlines()
+    if len(data) != source.size or sha256(data).hexdigest() != source.sha256:
+        raise ValueError(f"{source.id} changed after verification")
+    return source, data.decode("ascii").splitlines()
 
 
 def _measurements(rows, ids, source, reference, processing):
@@ -127,9 +206,12 @@ def read_colorado_land(path):
 
     Raises
     ------
-    OSError, ValueError
-        If the file is missing, has changed or cannot be interpreted.
-        Reading is offline and leaves the original file intact.
+    OSError
+        If the file is missing or inaccessible.
+    ValueError
+        If the supported land edition is absent or ambiguous in the
+        active catalogue, or the file has changed or cannot be interpreted.
+        The reader never substitutes another survey.
 
     Notes
     -----
@@ -143,8 +225,32 @@ def read_colorado_land(path):
     ----------
     NGS (2021), Colorado 1 cm Geoid Experiment, surface gravity, item 1.
     https://geodesy.noaa.gov/GEOID/research/co-cm-experiment/readme.pdf
+
+    Examples
+    --------
+    An incomplete local copy fails verification before any rows are read.
+
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> from pygeoid.io import read_colorado_land
+    >>> with TemporaryDirectory() as folder:
+    ...     path = Path(folder) / "land.dat"
+    ...     path.touch()
+    ...     read_colorado_land(path)  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    ValueError: colorado.land: expected a regular file of ... bytes
     """
-    source, lines = _original(path, _LAND)
+    return _read_land(_local_original(path, _LAND))
+
+
+def _read_land_verified(item: VerifiedDataset) -> ColoradoLand:
+    """Check the saved land edition and read its original bytes offline."""
+    return _read_land(_verified_original(item, _LAND))
+
+
+def _read_land(item):
+    source, lines = _original(item)
     rows, surveys, codes, ids = [], [], [], []
     for index, line in enumerate(lines, 1):
         fields = line.split()
@@ -161,8 +267,7 @@ def read_colorado_land(path):
         ids,
         source,
         _LAND_HEIGHT,
-        "Column 4 interpreted as observed gravity in mGal despite the "
-        "free-air anomaly description in the NGS readme.",
+        _LAND_PROCESSING,
     )
     return ColoradoLand(readings, tuple(surveys), tuple(codes))
 
@@ -196,10 +301,22 @@ def _ms05_id(line, label):
 class GravDMS05:
     """Airborne readings with the original block, line and time identifiers.
 
-    Each of `line_ids` and `time_labels` holds one text field per reading.
-    The 17 digits YYYYMMDDHHMMSSsss include three millisecond digits.
-    Hours run from 00 to 23. The labels have no implicit time scale.
-    Observation IDs combine line and time, so two lines may share a label.
+    Parameters
+    ----------
+    readings : GravitySurvey
+        MS05 observations with ellipsoidal heights in IGS08. Retain the
+        source and the description of maximum median debiasing and 1 Hz
+        resampling. Use separate sentences to record retained values or
+        line IDs, source or checksum verification (for example,
+        "SHA-256 verified."), or copy and archive locations. A height
+        retention note must refer to ellipsoidal heights. Use a single
+        token for each path, as in "Archived at archive/original.dat."
+    line_ids : tuple of str
+        One original line identifier per reading. Observation IDs combine
+        line and time, so two lines may share a label.
+    time_labels : tuple of str
+        The 17 digits YYYYMMDDHHMMSSsss include three millisecond digits.
+        Hours run from 00 to 23. The labels have no implicit time scale.
     """
 
     readings: GravitySurvey
@@ -212,8 +329,10 @@ class GravDMS05:
             raise TypeError("Expected paired survey readings")
         if self.readings.height.reference != _MS05_HEIGHT:
             raise ValueError("Expected ellipsoidal flight heights in IGS08")
-        if self.readings.source != _edition(_MS05).file:
+        if not _matches_source(self.readings.source, _MS05):
             raise ValueError("Expected the MS05 edition")
+        if not _retains_convention(self.readings, _MS05_PROCESSING, _MS05_CONVENTION):
+            raise ValueError("Expected the MS05 gravity processing")
         if not isinstance(self.line_ids, tuple) or not isinstance(
             self.time_labels, tuple
         ):
@@ -246,10 +365,14 @@ def read_gravd_ms05(path):
 
     Raises
     ------
-    OSError, ValueError
-        For an inaccessible or altered file, invalid fields (including
-        civil dates and times) or a repeated pair of flight line and
-        exact 17-digit time label. Different lines may share a label.
+    OSError
+        If the file is missing or inaccessible.
+    ValueError
+        If the supported MS05 edition is absent or ambiguous in the
+        active catalogue, the file has changed, fields are invalid
+        (including civil dates and times) or a flight line and exact
+        17-digit time label repeat. Different lines may share a label.
+        The reader never substitutes another survey.
 
     Notes
     -----
@@ -264,8 +387,32 @@ def read_gravd_ms05(path):
     ----------
     Wang et al. (2021), Colorado geoid computation experiment, section 2.1
     and Table 1, https://doi.org/10.1007/s00190-021-01567-9
+
+    Examples
+    --------
+    An empty local copy fails verification even with a plausible file name.
+
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> from pygeoid.io import read_gravd_ms05
+    >>> with TemporaryDirectory() as folder:
+    ...     path = Path(folder) / "MS05.txt"
+    ...     path.touch()
+    ...     read_gravd_ms05(path)  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    ValueError: colorado.ms05: expected a regular file of ... bytes
     """
-    source, lines = _original(path, _MS05)
+    return _read_ms05(_local_original(path, _MS05))
+
+
+def _read_ms05_verified(item: VerifiedDataset) -> GravDMS05:
+    """Check the saved MS05 edition and read its original bytes offline."""
+    return _read_ms05(_verified_original(item, _MS05))
+
+
+def _read_ms05(item):
+    source, lines = _original(item)
     if len(lines) < 2 or lines[0].rstrip() != _MS05_HEADER:
         raise ValueError("Expected the MS05 header and observations")
 
@@ -286,6 +433,6 @@ def read_gravd_ms05(path):
         ids,
         source,
         _MS05_HEIGHT,
-        "GRAV-D MS05 gravity after maximum median debiasing and resampling at 1 Hz.",
+        _MS05_PROCESSING,
     )
     return GravDMS05(readings, tuple(flights), tuple(labels))
