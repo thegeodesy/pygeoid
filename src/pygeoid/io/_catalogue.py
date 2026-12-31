@@ -344,7 +344,9 @@ def _inspect_file(file, root):
     except (ValueError, FileNotFoundError) as error:
         # The verifier rejects links and byte mismatches alike. On failure,
         # lstat also surfaces access errors that Path.exists() can suppress.
-        path = Path(root)
+        # Match DatasetFile.verify's root even for paths like absent/..
+        # without resolving any links in the managed filename.
+        path = Path(root).resolve()
         *parents, name = Path(file.filename).parts
         for part in parents:
             path /= part

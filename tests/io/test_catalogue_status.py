@@ -102,12 +102,14 @@ def _snapshot(root):
     return contents
 
 
-def test_mixed_cache(tmp_path, originals):
+@pytest.mark.parametrize("relative_root", [".", "absent/.."])
+def test_mixed_cache(tmp_path, originals, relative_root):
     root = tmp_path / "cache"
     _write(root, originals[0])
     damaged = _write(root, originals[1])
     damaged.write_bytes(b"colorado.ms06")
     assert damaged.stat().st_size == originals[1].file.size
+    root /= relative_root
     before = _snapshot(tmp_path)
 
     results = inspect_datasets(iter(NGS), root=root)
@@ -220,7 +222,8 @@ def test_inaccessible_and_disallowed_paths(tmp_path, originals, monkeypatch):
 
 
 @pytest.mark.parametrize("link", ["file", "directory", "dangling"])
-def test_managed_links(tmp_path, originals, link):
+@pytest.mark.parametrize("relative_root", [".", "absent/.."])
+def test_managed_links(tmp_path, originals, link, relative_root):
     root = tmp_path / "cache"
     path = root / originals[0].file.filename
     supplied = _write(tmp_path / "supplied", originals[0])
@@ -236,7 +239,7 @@ def test_managed_links(tmp_path, originals, link):
         pytest.skip(f"Cannot create symbolic links on this filesystem: {exc}")
 
     before = _snapshot(tmp_path)
-    (result,) = inspect_datasets(NGS[:1], root=root)
+    (result,) = inspect_datasets(NGS[:1], root=root / relative_root)
     assert result.outcome == "unsafe"
     assert "link" in result.reason
     assert _snapshot(tmp_path) == before
