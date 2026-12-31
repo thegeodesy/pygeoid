@@ -154,6 +154,53 @@ class GravityModel:
         """Highest retained degree, including any trailing zeros."""
         return self.coefficients.degree
 
+    def to_tide_system(self, target, *, amplitude, k20=0.30190):
+        """Convert Earth C20 between tide-free and zero-tide conventions.
+
+        Parameters
+        ----------
+        target : {'zero-tide', 'tide-free'}
+            Distinct target permanent tide system.
+        amplitude : pint.Quantity
+            Signed fully normalised degree-two potential amplitude at the
+            GRS80 radius (m²/s²).
+        k20 : float, optional
+            Positive degree-two Love number, default 0.30190.
+
+        Returns
+        -------
+        GravityModel
+            Converted model retaining source and errors. The original is
+            unchanged. Amplitude and Love number are treated as exact.
+
+        Raises
+        ------
+        TypeError, ValueError
+            If degree two is absent, the model is not an Earth field,
+            the tide systems are unsupported or equal, or the supplied
+            parameters are invalid.
+
+        See Also
+        --------
+        pygeoid.models.convert_tide : Correction formula and conventions.
+
+        Examples
+        --------
+        >>> from pygeoid import u
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> from thegeodesy.numerics import Harmonics
+        >>> model = GlobalGravityModel(
+        ...     name="Synthetic", body="Earth", tide_system="tide-free",
+        ...     gm=3.986e14*u.m**3/u.s**2, radius=6378137*u.m,
+        ...     coefficients=Harmonics([1, 0, 0, 0, 0, 0], [0]*6))
+        >>> result = model.to_tide_system("zero-tide", amplitude=-0.87*u.m**2/u.s**2)
+        >>> result.tide_system, model.tide_system
+        ('zero-tide', 'tide-free')
+        """
+        from ._evaluation import convert_tide
+
+        return convert_tide(self, target, amplitude=amplitude, k20=k20)
+
     def select(self, *, min_degree=None, max_degree=None):
         """Select an inclusive band without changing the source coefficients.
 

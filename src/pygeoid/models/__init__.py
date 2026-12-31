@@ -7,7 +7,10 @@ from ._model import GravityModel, ModelSource
 from ._profile import GravityProfile, gravity_profile
 from ._survey import GravitySurvey
 
+GlobalGravityModel = GravityModel
+
 __all__ = [
+    "GlobalGravityModel",
     "GravityComparison",
     "GravityModel",
     "GravityObservations",
