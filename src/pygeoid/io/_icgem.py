@@ -1,5 +1,6 @@
 """Local static Earth gravity fields in the ICGEM coefficient format."""
 
+import re
 from hashlib import file_digest
 from math import isfinite
 from numbers import Integral
@@ -52,59 +53,154 @@ def _integer(text):
 
 
 def _lines(stream):
+    line_number = 0
     while line := stream.readline(65537):
+        line_number += 1
         if len(line) > 65536:
-            raise ValueError("Excessive ICGEM line length")
+            raise ValueError(f"Line {line_number}: Excessive ICGEM line length")
         # Some historical free-text citations use non-UTF-8 characters.
-        parts = line.decode("latin-1").split()
+        text = line.decode("latin-1")
+        parts = text.split()
         if parts:
-            yield parts
+            yield line_number, parts, text
+
+
+def _location(number, text, index):
+    """Locate a token on the diagnostic path only. Latin-1 preserves bytes."""
+    for i, match in enumerate(re.finditer(r"\S+", text)):
+        if i == index:
+            return f"Line {number}, token {index + 1}, column {match.start() + 1}"
+    return f"Line {number}, missing token {index + 1}"
 
 
 def _header(lines):
-    pairs = []
-    for parts in lines:
-        if parts[0] == "begin_of_head":
-            pairs.clear()
-        elif parts[0] == "end_of_head":
+    header = {}
+    positions = {}
+    invalid = None
+    for line_number, parts, text in lines:
+        key = parts[0]
+        if key == "begin_of_head":
+            header.clear()
+            positions.clear()
+            invalid = None
+        elif key == "end_of_head":
             break
-        elif parts[0].lower() in _RECORDS:
-            pairs.append(parts)
+        elif key.lower() in _RECORDS:
+            if key not in _KEYS or key in header or len(parts) < 2:
+                if invalid is None:
+                    index = 1 if key in _KEYS and len(parts) < 2 else 0
+                    invalid = (
+                        f"{_location(line_number, text, index)}: "
+                        f"Invalid or duplicate ICGEM header entry {key}"
+                    )
+            else:
+                header[key] = parts[1]
+                positions[key] = _location(line_number, text, 1)
     else:
         raise ValueError("Missing end_of_head")
-
-    header = {}
-    for parts in pairs:
-        key = parts[0]
-        if key not in _KEYS or key in header or len(parts) < 2:
-            raise ValueError(f"Invalid or duplicate ICGEM header entry {key}")
-        header[key] = parts[1]
+    if invalid is not None:
+        raise ValueError(invalid)
     if missing := sorted(_REQUIRED - header.keys()):
         raise ValueError(f"Missing ICGEM declarations {missing}")
+
+    def error(field, message):
+        return ValueError(f"{positions[field]}: {message}")
+
     if header["product_type"] != "gravity_field":
-        raise ValueError("Expected a gravity_field product")
+        raise error("product_type", "Expected a gravity_field product")
     if header.get("format", "icgem1.0") not in {"icgem1.0", "icgem2.0"}:
-        raise ValueError("Unsupported ICGEM format")
+        raise error("format", "Unsupported ICGEM format")
     if header.get("norm", "fully_normalized") != "fully_normalized":
-        raise ValueError("Require fully normalised coefficients")
+        raise error("norm", "Require fully normalised coefficients")
     if header.get("tide_system", "unknown") not in {
         "unknown",
         "zero_tide",
         "tide_free",
         "mean_tide",
     }:
-        raise ValueError("Unknown ICGEM tide declaration")
+        raise error("tide_system", "Unknown ICGEM tide declaration")
     if header["errors"] not in _ERRORS:
-        raise ValueError("Unknown ICGEM errors declaration")
+        raise error("errors", "Unknown ICGEM errors declaration")
+
+    for key in ("max_degree", "radius", "earth_gravity_constant"):
+        try:
+            header[key] = (
+                _integer(header[key]) if key == "max_degree" else _number(header[key])
+            )
+        except ValueError as exc:
+            raise error(key, str(exc)) from exc
+        if key != "max_degree" and header[key] <= 0:
+            raise error(key, f"Expected positive {key}")
+    if header["max_degree"] > 2190:
+        raise error("max_degree", "Maximum supported ICGEM degree is 2190")
     return header
+
+
+def _scan_rows(lines, degree, excluded, width, seen, degree_starts):
+    """Validate each static record and locate malformed tokens on demand."""
+    for line_number, row, text in lines:
+        key = row[0]
+        if key in _TIME:
+            raise ValueError(
+                f"{_location(line_number, text, 0)}: "
+                f"Time-variable ICGEM terms require an epoch model"
+            )
+        if key != "gfc" and key.lower() in _RECORDS:
+            raise ValueError(
+                f"{_location(line_number, text, 0)}: "
+                f"Repeated ICGEM header in coefficient data"
+            )
+        if key != "gfc":
+            continue
+        if len(row) < 3 + width:
+            raise ValueError(
+                f"Line {line_number}, missing token {len(row) + 1}: "
+                "Incomplete gfc record"
+            )
+
+        try:
+            i = 1
+            n = _integer(row[i])
+            i = 2
+            m = _integer(row[i])
+        except ValueError as exc:
+            raise ValueError(f"{_location(line_number, text, i)}: {exc}") from exc
+        if m > n or n > degree or n in excluded:
+            raise ValueError(
+                f"Line {line_number}, tokens 2–3: "
+                f"Invalid or excluded ICGEM term ({n}, {m})"
+            )
+        index = degree_starts[n] + m
+        if seen[index]:
+            raise ValueError(
+                f"Line {line_number}, tokens 2–3: Duplicate coefficient ({n}, {m})"
+            )
+        values = []
+        try:
+            for token in row[3 : 3 + width]:
+                values.append(_number(token))
+        except ValueError as exc:
+            location = _location(line_number, text, 3 + len(values))
+            raise ValueError(f"{location}: {exc}") from exc
+        if m == 0 and values[1] != 0:
+            raise ValueError(
+                f"{_location(line_number, text, 4)}: "
+                "Order-zero sine coefficients must vanish"
+            )
+        for j, value in enumerate(values[2:], 5):
+            if value < 0:
+                raise ValueError(
+                    f"{_location(line_number, text, j)}: "
+                    "Negative coefficient standard error"
+                )
+        seen[index] = True
+        yield n, m, index, values, row
 
 
 def _decode(stream, path, digest, member, frame, zero_degrees):
     lines = _lines(stream)
     h = _header(lines)
-    degree = _integer(h["max_degree"])
-    if degree > 2190:
-        raise ValueError("Maximum supported ICGEM degree is 2190")
+    degree = h["max_degree"]
     excluded = tuple(zero_degrees)
     if any(
         isinstance(k, bool) or not isinstance(k, Integral) or not 1 <= k <= degree
@@ -122,23 +218,10 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
         seen[degree_starts[k] : harmonic_size(k)] = True
 
     unused = []
-    for row in lines:
-        key = row[0]
-        if key in _TIME:
-            raise ValueError("Time-variable ICGEM terms require an epoch model")
-        if key != "gfc" and key.lower() in _RECORDS:
-            raise ValueError("Repeated ICGEM header in coefficient data")
-        if key != "gfc":
-            continue
-        if len(row) < 3 + width:
-            raise ValueError("Incomplete gfc record")
-        n, m = _integer(row[1]), _integer(row[2])
-        if m > n or n > degree or n in excluded:
-            raise ValueError(f"Invalid or excluded ICGEM term ({n}, {m})")
-        index = degree_starts[n] + m
-        if seen[index]:
-            raise ValueError(f"Duplicate coefficient ({n}, {m})")
-        data[:, index] = [_number(t) for t in row[3 : 3 + width]]
+    for n, m, index, values, row in _scan_rows(
+        lines, degree, excluded, width, seen, degree_starts
+    ):
+        data[:, index] = values
         if m == 0:
             for i, name in enumerate(names, 1):
                 # S(n,0) multiplies sin(0). Some published tables still
@@ -147,7 +230,6 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
                 if sigma > 0:
                     unused.append(f"Inactive {name} sigma S({n},0) = {row[4 + 2 * i]}")
                     data[2 * i + 1, index] = 0
-        seen[index] = True
     if not seen.all():
         raise ValueError("Incomplete ICGEM coefficient triangle")
 
@@ -176,8 +258,8 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
         name=h["modelname"],
         body="Earth",
         frame=frame,
-        gm=_number(h["earth_gravity_constant"]) * u.m**3 / u.s**2,
-        radius=_number(h["radius"]) * u.m,
+        gm=h["earth_gravity_constant"] * u.m**3 / u.s**2,
+        radius=h["radius"] * u.m,
         tide_system=None if tide == "unknown" else tide.replace("_", "-"),
         coefficients=Harmonics(*data[:2]),
         errors=errors,
