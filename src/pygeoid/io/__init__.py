@@ -3,10 +3,12 @@
 from ._catalogue import (
     Collection,
     Dataset,
+    DatasetStatus,
     VerifiedDataset,
     collections,
     datasets,
     fetch_datasets,
+    inspect_datasets,
     verify_datasets,
 )
 from ._colorado import ColoradoLand, GravDMS05, read_colorado_land, read_gravd_ms05
@@ -18,11 +20,13 @@ __all__ = [
     "Collection",
     "ColoradoLand",
     "Dataset",
+    "DatasetStatus",
     "GravDMS05",
     "VerifiedDataset",
     "collections",
     "datasets",
     "fetch_datasets",
+    "inspect_datasets",
     "read_colorado_land",
     "read_gravd_ms05",
     "read_gravity",
