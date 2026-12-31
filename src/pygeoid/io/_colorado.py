@@ -32,8 +32,9 @@ _MS05_PROCESSING = f"GRAV-D MS05 gravity after {_MS05_CONVENTION}."
 
 # A location is one opaque token. A copy timestamp describes the copy only.
 _PROVENANCE_NOTE = re.compile(
-    r"Original (?:bytes|mGal values|time labels|values|labels|records) retained"
-    r"|(?:Source|Original|Copy|Archive|Checksum) (?:checked|verified|retained)"
+    r"Original (?:bytes|mGal values|time labels|values|labels|records"
+    r"|(?:survey|line|observation) IDs|year codes) retained"
+    r"|(?:Source|Original|Copy|Archive|Checksum|SHA-?256) (?:checked|verified|retained)"
     r"|(?:Archived (?:at|in)|Source:|Source path:|Archive:|Copied from) \S+"
     r"|Copied \S+(?: (?:to \S+|at \d{2}:\d{2}(?::\d{2})? UTC))?",
     re.IGNORECASE,
@@ -114,8 +115,9 @@ class ColoradoLand:
     readings : GravitySurvey
         Land observations with orthometric heights. Retain the land
         source and the interpretation of column four as observed gravity
-        in mGal. Separate provenance sentences may record retention,
-        verification or a copy, source or archive location. A height
+        in mGal. Use separate sentences to record retained values or
+        survey IDs, source or checksum verification (for example,
+        "SHA-256 verified."), or copy and archive locations. A height
         retention note must refer to orthometric heights. Use a single
         token for each path, as in "Archived at archive/original.dat."
     survey_ids : tuple of str
@@ -304,8 +306,9 @@ class GravDMS05:
     readings : GravitySurvey
         MS05 observations with ellipsoidal heights in IGS08. Retain the
         source and the description of maximum median debiasing and 1 Hz
-        resampling. Separate provenance sentences may record retention,
-        verification or a copy, source or archive location. A height
+        resampling. Use separate sentences to record retained values or
+        line IDs, source or checksum verification (for example,
+        "SHA-256 verified."), or copy and archive locations. A height
         retention note must refer to ellipsoidal heights. Use a single
         token for each path, as in "Archived at archive/original.dat."
     line_ids : tuple of str

@@ -370,6 +370,7 @@ def test_unsupported_path_reader_edition(
         " Original mGal values retained.",
         " Original time labels retained.",
         " Copy verified. Source checked.",
+        " SHA-256 verified.",
     ],
 )
 def test_processing_provenance(original, key, text, reader, note):
@@ -377,6 +378,22 @@ def test_processing_provenance(original, key, text, reader, note):
     readings = data.readings
     processing = readings.processing + note.format(source=readings.source)
     annotated = replace(readings, processing=processing)
+
+    assert replace(data, readings=annotated).readings is annotated
+
+
+@pytest.mark.parametrize(
+    "key, text, reader, field",
+    [
+        ("colorado.land", LAND, read_colorado_land, "survey IDs"),
+        ("colorado.ms05", AIR, read_gravd_ms05, "line IDs"),
+    ],
+)
+def test_identifier_provenance(original, key, text, reader, field):
+    data = reader(original(text, key))
+    readings = data.readings
+    note = f" Original {field} retained."
+    annotated = replace(readings, processing=readings.processing + note)
 
     assert replace(data, readings=annotated).readings is annotated
 

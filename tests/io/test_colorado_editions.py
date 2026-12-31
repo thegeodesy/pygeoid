@@ -483,6 +483,7 @@ def test_failed_refresh_keeps_saved_original(tmp_path, originals, monkeypatch):
         "The data are raw and unfiltered.",
         "Heights are relative to terrain.",
         "Source checked. Gravity is positive upwards.",
+        "SHA-256 verified. Time labels are UTC.",
         "Archived at file.dat and gravity is positive upwards.",
     ],
 )
@@ -499,11 +500,14 @@ def test_replay_rejects_reinterpretation(tmp_path, originals, index, reader, cla
 @pytest.mark.parametrize(
     "index, reader", [(0, _read_land_verified), (1, _read_ms05_verified)]
 )
-def test_replay_with_archive_note(tmp_path, originals, index, reader):
+@pytest.mark.parametrize(
+    "note", ["Archived at archive/mGal/original.dat.", "SHA-256 verified."]
+)
+def test_replay_with_provenance_note(tmp_path, originals, index, reader, note):
     manifest = DatasetManifest((originals[index].file,))
     (item,) = resolve_saved(manifest, root=tmp_path / "first")
     survey = reader(item)
     readings = survey.readings
-    processing = readings.processing + " Archived at archive/mGal/original.dat."
+    processing = f"{readings.processing} {note}"
     annotated = replace(readings, processing=processing)
     assert replace(survey, readings=annotated).readings is annotated
