@@ -1,5 +1,6 @@
 """Replay verified selected bytes without coefficient interpretation."""
 
+from hashlib import sha256
 from pathlib import Path
 
 from ._coefficient_stream import _coefficient_stream
@@ -44,8 +45,13 @@ def _coefficient_replay(
             raise ValueError("Pinned replay digest mismatch")
 
         def produce(out):
+            digest = sha256()
             while chunk := stream.read(65536):
-                out.write(chunk)
+                if out.write(chunk) != len(chunk):
+                    raise OSError("Short coefficient replay write")
+                digest.update(chunk)
+            if digest.hexdigest() != (raw if exact_archive else content):
+                raise ValueError("Replay stream digest mismatch")
 
         if exact_archive:
             _publish_output(b, produce, replace=overwrite)

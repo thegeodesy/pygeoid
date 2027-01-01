@@ -7,6 +7,7 @@ from ._model import GravityModel, ModelSource
 from ._profile import GravityProfile, gravity_profile
 from ._reference_settings import GravityReference
 from ._survey import GravitySurvey
+from ._temporal_model import TemporalGravityModel
 
 GlobalGravityModel = GravityModel
 
@@ -22,6 +23,7 @@ __all__ = [
     "ModelEvaluation",
     "ModelSource",
     "PotentialObservations",
+    "TemporalGravityModel",
     "compare_gravity",
     "convert_tide",
     "evaluate_model",

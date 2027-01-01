@@ -12,6 +12,7 @@ from thegeodesy.metrology import Quantity
 from ._local_acceleration import _project_acceleration
 from ._model import GravityModel
 from ._site_field import _site_field
+from ._site_potential import _coordinates, _gravity_potential, _norm, _normal_gravity
 
 
 def _site_observables(
@@ -58,6 +59,71 @@ class _SiteEvaluation(NamedTuple):
     @property
     def mask(self):
         return self.gravitational_potential.mask
+
+    def gravity_potential(self):
+        """Return gravitational plus centrifugal potential.
+
+        Returns
+        -------
+        thegeodesy.data.ObservationVector
+            Total potential in m²/s², retaining the input IDs, mask and
+            signed responses. With no spin this equals gravitational
+            potential. No datum offset is added.
+        """
+        return _gravity_potential(self)
+
+    def gravitation(self):
+        """Return the labelled norm of gravitation alone in m/s².
+
+        The gravitational north, east and down components are already
+        available as gravitational_acceleration. The magnitude is not
+        the signed downward component.
+        """
+        return _norm(self.gravitational_acceleration)
+
+    def gravity(self):
+        """Return the labelled norm of total gravity in m/s².
+
+        Combine the gravitational and centrifugal vectors before taking
+        their norm. Retain the common source responses and mask.
+        """
+        return _norm(self.total_acceleration)
+
+    def ellipsoidal_height(self, *, at_zero=False):
+        """Return the labelled effective evaluation heights in metres.
+
+        Parameters
+        ----------
+        at_zero : bool, default False
+            False retains the actual ellipsoidal height. True identifies
+            the surface at the same geodetic latitude and longitude,
+            not a physical observation height or elevation above a geoid.
+        """
+        _, height = _coordinates(self, at_zero)
+        return ObservationVector(self.ids, height, self.mask)
+
+    def normal_gravity(self, *, reference, at_zero=False):
+        """Evaluate the closed normal gravity magnitude.
+
+        Parameters
+        ----------
+        reference : thegeodesy.gravity.LevelEllipsoid or GravityReference
+            Explicit normal field including its own GM and rotation.
+            The sites must use its ellipsoid and body-fixed polar axis.
+            For GravityReference also require matching epoch and tide
+            convention; no conversion is performed.
+        at_zero : bool, default False
+            Evaluate at actual ellipsoidal heights or at zero height
+            along the same geodetic normals. No orthometric-height
+            substitution or observed-field continuation is performed.
+
+        Returns
+        -------
+        thegeodesy.data.ObservationVector
+            Normal acceleration magnitude in m/s² with the original IDs
+            and mask. Signed coordinate responses are retained.
+        """
+        return _normal_gravity(self, reference, at_zero)
 
 
 def _evaluate_sites(

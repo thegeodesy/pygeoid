@@ -1,5 +1,6 @@
 """Decode a bounded explicit point table without model evaluation."""
 
+from collections.abc import Mapping, Set
 from dataclasses import replace
 
 from thegeodesy import u
@@ -29,6 +30,10 @@ def _point_input(
     Supply longitude bounds in degrees and a single angle unit for the
     input coordinates. The row budget includes blank lines.
     """
+    if isinstance(roles, (Set, Mapping)) or isinstance(
+        longitude_bounds, (Set, Mapping)
+    ):
+        raise ValueError("Expected ordered column roles and longitude bounds")
     roles = tuple(roles)
     if (
         len(set(roles)) != len(roles)
@@ -64,21 +69,24 @@ def _point_input(
             raise ValueError(f"Wrong point field count at line {number}")
         vals = dict(zip(roles, tokens, strict=True))
         # Decode numeric syntax through the existing parser before conversion.
-        (row,) = _decode_point_rows(
-            [" ".join(vals[k] for k in order)],
-            identifier="id" in roles,
-            axis_order="lat-lon",
-            height="height" in roles,
-            delimiter="whitespace",
-            longitude_bounds=(west / angle_scale, east / angle_scale),
-            duplicate_ids="allow",
-            latitude_limit=90 / angle_scale,
-        )
+        try:
+            (row,) = _decode_point_rows(
+                [" ".join(vals[k] for k in order)],
+                identifier="id" in roles,
+                axis_order="lat-lon",
+                height="height" in roles,
+                delimiter="whitespace",
+                longitude_bounds=(west / angle_scale, east / angle_scale),
+                duplicate_ids="allow",
+                latitude_limit=90 / angle_scale,
+            )
+        except ValueError as exc:
+            raise ValueError(f"Invalid point field at line {number}: {exc}") from exc
         lat, lon = row.latitude * angle_scale, row.longitude * angle_scale
         if not -90 <= lat <= 90 or not west <= lon <= east:
-            raise ValueError("Latitude outside declared bounds")
+            raise ValueError(f"Coordinate outside declared bounds at line {number}")
         if row.identifier in seen and duplicate_ids == "reject":
-            raise ValueError("Duplicate identifier")
+            raise ValueError(f"Duplicate identifier at line {number}")
         if row.identifier is not None:
             seen.add(row.identifier)
         rows.append(

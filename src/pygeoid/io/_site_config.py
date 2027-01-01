@@ -14,6 +14,15 @@ from pathlib import Path, PureWindowsPath
 
 
 @dataclass(frozen=True, slots=True)
+class _ReferenceConfig:
+    ellipsoid: str
+    frame: str
+    epoch_jd: float
+    epoch_scale: str
+    tide_system: str
+
+
+@dataclass(frozen=True, slots=True)
 class _SiteConfig:
     model: Path
     member: str | None
@@ -31,6 +40,8 @@ class _SiteConfig:
     potential_unit: str | None
     acceleration_unit: str | None
     destination: Path
+    name: str | None = None
+    reference: _ReferenceConfig | None = None
 
 
 def _table(data, required, optional=()):
@@ -89,7 +100,10 @@ def _read_site_config(path):
 
     Required top-level keys: version=1, model, sites, output.
     Model: path, max_degree; optional member (exact ZIP name), sha256
-    (lower-case checksum of the original container).
+    (lower-case checksum of the original container), name (exact offline
+    catalogue ID for a model at the local path). The executable requires
+    either name or sha256; parsing alone retains compatibility with earlier
+    syntax-only requests.
     Sites: path, ordered roles (latitude, longitude, optional id/height),
     angle_unit (deg/rad), height_unit (m/km), height_mode (column or
     constant). Heights are ellipsoidal. A constant mode requires height in
@@ -101,6 +115,11 @@ def _read_site_config(path):
     (m/s^2 or mGal) are required exactly when their channels are requested.
     Inward denotes radial inward acceleration, not gravity disturbance.
 
+    Reference: ellipsoid (GRS80 or WGS84), frame, epoch_jd, epoch_scale
+    and tide_system. The table is required for execution; the syntax-only
+    reader also accepts earlier requests without it. Reference ellipsoid
+    fixes the geometry, not a normal-gravity subtraction or rotation.
+
     All paths are local and mutually distinct, including the request
     itself. Existing symlink and hard-link aliases are rejected; the
     eventual caller must recheck paths before writing, as parsing cannot
@@ -110,11 +129,18 @@ def _read_site_config(path):
     path = _path(os.fspath(path), Path.cwd())
     with path.open("rb") as stream:
         config = tomllib.load(stream)
-    _table(config, ("version", "model", "sites", "output"))
+    _table(config, ("version", "model", "sites", "output"), ("reference",))
     if type(config["version"]) is not int or config["version"] != 1:
         raise ValueError("Unsupported site request version")
 
-    model = _table(config["model"], ("path", "max_degree"), ("member", "sha256"))
+    model = _table(
+        config["model"], ("path", "max_degree"), ("member", "sha256", "name")
+    )
+    name = model.get("name")
+    if name is not None and (
+        not isinstance(name, str) or not name.strip() or name != name.strip()
+    ):
+        raise ValueError("Expected a named catalogue ID")
     member = model.get("member")
     if member is not None and (
         not isinstance(member, str)
@@ -198,6 +224,24 @@ def _read_site_config(path):
         _path(item["path"], path.parent) for item in (model, sites, output)
     )
     _distinct((path, model_path, site_path, destination))
+    if (path.parent / output["path"]).is_symlink():
+        raise ValueError("Output path is a symlink")
+    ref = None
+    if "reference" in config:
+        reference = _table(
+            config["reference"],
+            ("ellipsoid", "frame", "epoch_jd", "epoch_scale", "tide_system"),
+        )
+        frame = reference["frame"]
+        if not isinstance(frame, str) or not frame.strip() or frame != frame.strip():
+            raise ValueError("Expected an explicit body-fixed frame")
+        ref = _ReferenceConfig(
+            _choice(reference["ellipsoid"], ("GRS80", "WGS84")),
+            frame,
+            _number(reference["epoch_jd"]),
+            _choice(reference["epoch_scale"], ("tt", "tai", "utc", "ut1")),
+            _choice(reference["tide_system"], ("zero-tide", "mean-tide", "tide-free")),
+        )
     return _SiteConfig(
         model_path,
         member,
@@ -215,4 +259,6 @@ def _read_site_config(path):
         pu,
         au,
         destination,
+        name,
+        ref,
     )
