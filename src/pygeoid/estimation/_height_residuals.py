@@ -1,8 +1,20 @@
 """Paired, independently eligible GNSS and levelling residual summaries."""
 
+from math import fsum
+
 import numpy as np
 from thegeodesy import u
 from thegeodesy.metrology import magnitude_in
+
+
+def _scaled_deviations(values):
+    """Return centred differences and their common binary exponent."""
+    # Shift by a sample before averaging. The mean can lie between two
+    # adjacent floats even when both deviations are exactly representable.
+    _, exponent = np.frexp(np.max(np.abs(values)))
+    scaled = np.ldexp(values, -exponent)
+    shifted = scaled - scaled[0]
+    return shifted - fsum(shifted) / len(values), exponent
 
 
 def _height_residuals(
@@ -53,27 +65,26 @@ def _height_residuals(
     def stats(x):
         if not len(x):
             return dict(count=0, mean=None, centred_rms=None, raw_rms=None)
-        mean = x.mean()
+        deviations, exponent = _scaled_deviations(x)
+        scaled = np.ldexp(x, -exponent)
         return dict(
             count=len(x),
-            mean=mean * u.m,
-            centred_rms=np.sqrt(np.mean((x - mean) ** 2)) * u.m,
-            raw_rms=np.sqrt(np.mean(x * x)) * u.m,
+            mean=np.ldexp(fsum(scaled) / len(x), exponent) * u.m,
+            centred_rms=np.ldexp(np.sqrt(np.mean(deviations**2)), exponent) * u.m,
+            raw_rms=np.ldexp(np.sqrt(np.mean(scaled**2)), exponent) * u.m,
         )
 
     regional = {g: stats(r[eligible & (group == g)]) for g in np.unique(group)}
     pooled = stats(r[eligible])
+    active = [s for s in regional.values() if s["count"]]
+    counts = [s["count"] for s in active]
+    rms = np.array([s["centred_rms"].m_as(u.m) for s in active])
+    scale = rms.max()
     centred = (
-        np.sqrt(
-            sum(
-                s["count"] * s["centred_rms"].magnitude ** 2
-                for s in regional.values()
-                if s["count"]
-            )
-            / pooled["count"]
-        )
-        * u.m
-    )
+        scale * np.sqrt(np.average((rms / scale) ** 2, weights=counts))
+        if scale
+        else 0.0
+    ) * u.m
     return r * u.m, regional, pooled, centred
 
 

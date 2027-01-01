@@ -40,6 +40,9 @@ docs = [
   "jupyter",
 ]
 
+[project.scripts]
+pygeoid = "pygeoid.io._evaluate_cli:main"
+
 [project.urls]
 Homepage = "https://github.com/thegeodesy/pygeoid"
 Documentation = "https://pygeoid.thegeodesy.com"

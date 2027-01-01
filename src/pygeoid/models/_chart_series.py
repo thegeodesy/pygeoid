@@ -31,7 +31,10 @@ def _chart_selection(model, degrees, excluded):
 
 
 def _chart_series(model, normal_zonals, *, degrees, radius, excluded):
-    """Normal zonals must be supplied in the model's own expansion reference."""
+    """Normal zonals must be supplied in the model's own expansion reference.
+
+    A missing evaluation radius leaves the physical amplitudes unresolved.
+    """
     selected, omit = _chart_selection(model, degrees, excluded)
     c = model.coefficients.cosine.copy()
     for n, v in normal_zonals.items():
@@ -50,15 +53,19 @@ def _chart_series(model, normal_zonals, *, degrees, radius, excluded):
     residual = replace(model, coefficients=Harmonics(c, model.coefficients.sine))
     raw = _degree_power(model)
     diff = _degree_power(residual)
-    _, p, g, _, _ = _physical_amplitude(residual, radius, diff.degree, diff.amplitude)
+    p = g = None
+    if radius is not None:
+        _, p, g, _, _ = _physical_amplitude(
+            residual, radius, diff.degree, diff.amplitude
+        )
     i = np.array(selected) - model.first_degree
     return (
         selected,
         raw.power[i],
         c[[harmonic_index(n, 0) for n in selected]],
         diff.power[i],
-        p[i],
-        g[i],
+        None if p is None else p[i],
+        None if g is None else g[i],
         tuple(n in omit for n in selected),
     )
 

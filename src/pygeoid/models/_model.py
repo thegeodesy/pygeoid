@@ -368,6 +368,99 @@ class GravityModel:
             block_size=block_size,
         )
 
+    def evaluate_grid(
+        self,
+        latitude,
+        longitude,
+        height,
+        *,
+        ellipsoid,
+        frame,
+        epoch,
+        tide_system,
+        mask,
+        omega=None,
+        block_size=64,
+        opt_in=False,
+    ):
+        """Evaluate gravity on explicit rectangular geodetic axes.
+
+        Parameters
+        ----------
+        latitude, longitude : pint.Quantity
+            One-dimensional geodetic latitude and east longitude axes.
+            Supplied order and any duplicated seam are retained.
+        height : pint.Quantity
+            Scalar or latitude-by-longitude ellipsoidal height.
+        ellipsoid : thegeodesy.geometry.Ellipsoid
+            Explicit reference geometry, independent of the model radius.
+        frame, tide_system : str
+            Body-fixed frame and permanent tide convention of the model.
+        epoch : thegeodesy.referencing.Epoch
+            Scalar observation epoch; no epoch conversion is performed.
+        mask : array-like of bool
+            Latitude-by-longitude omission flags; nominal values remain.
+        omega : pint.Quantity or thegeodesy.metrology.Quantity, optional
+            Angular speed about the polar axis. None omits rotation.
+        block_size : int, optional
+            Maximum paired nodes per block.
+        opt_in : bool, optional
+            Permit the released ring kernel for a complete regular circle
+            with scalar height, no masks and a supported release. Otherwise
+            use the paired kernel. Default False.
+
+        Returns
+        -------
+        NamedTuple
+            Axes, node IDs (row-major strings), effective heights, geometry,
+            frame, epoch, tide convention, mask, spin, sampling route,
+            gravitational potential in m²/s² and gravitational, centrifugal
+            and total acceleration as NED component tuples in m/s². Each
+            channel exposes a rectangular nominal view and its row-major
+            measured Quantity vector as values.
+
+        Notes
+        -----
+        At exact poles the supplied longitude defines the local meridian.
+        Underresolved circles are evaluations, not inversions; no truncation
+        to a sampling Nyquist degree is performed.
+
+        Examples
+        --------
+        >>> from thegeodesy import u
+        >>> from thegeodesy.geometry import Ellipsoid
+        >>> from thegeodesy.numerics import Harmonics
+        >>> from thegeodesy.referencing import Epoch
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> m = GlobalGravityModel(
+        ...     name="Sphere", body="Earth", frame="F", tide_system="zero-tide",
+        ...     gm=4*u.m**3/u.s**2, radius=2*u.m,
+        ...     coefficients=Harmonics([1], [0]))
+        >>> g = m.evaluate_grid(
+        ...     [0]*u.deg, [0,180]*u.deg, 0*u.m,
+        ...     ellipsoid=Ellipsoid("Sphere","Earth",2*u.m,0),
+        ...     frame="F", epoch=Epoch(2451545,scale="tt"),
+        ...     tide_system="zero-tide", mask=[[False,False]])
+        >>> g.gravitational_potential.nominal.m_as(u.m**2/u.s**2).tolist()
+        [[2.0, 2.0]]
+        """
+        from ._model_grid import _evaluate_grid
+
+        return _evaluate_grid(
+            self,
+            latitude,
+            longitude,
+            height,
+            ellipsoid=ellipsoid,
+            frame=frame,
+            epoch=epoch,
+            tide_system=tide_system,
+            mask=mask,
+            omega=omega,
+            block_size=block_size,
+            opt_in=opt_in,
+        )
+
     @classmethod
     def from_file(cls, path, *, format=None, member=None, frame=None, zero_degrees=()):
         """Load a static Earth gravity model by inspecting the local file.
