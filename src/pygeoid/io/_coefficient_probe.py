@@ -1,13 +1,29 @@
 """Bounded recognition of selected coefficient streams, without decoding."""
 
-from ._icgem import _KEYS, _RECORDS, _REQUIRED
+from ._icgem import _KEYS, _RECORDS, _REQUIRED, _header, _lines
 
 
-def _probe_coefficients(stream, *, byte_limit, format_hint=None):
+class _HeaderReader:
+    """Constrain the static scanner to the selected probe window."""
+
+    def __init__(self, stream, remaining):
+        self.stream = stream
+        self.remaining = remaining
+
+    def readline(self, size):
+        line = self.stream.readline(min(size, self.remaining))
+        self.remaining -= len(line)
+        if not self.remaining and not line.endswith(b"\n"):
+            raise ValueError("Cannot resolve coefficient format: inconclusive")
+        return line
+
+
+def _probe_coefficients(stream, *, byte_limit, format_hint=None, strict=False):
     """Return icgem, unrelated, inconclusive or unsupported-product.
 
     Inspect at most byte_limit bytes from the current position. A supported
-    explicit hint selects the decoder but does not validate its input.
+    explicit hint selects the decoder. Set strict=True to require a valid
+    static header even when a hint is supplied.
     Restore the original seek position even if reading fails.
     """
     if isinstance(byte_limit, bool) or not isinstance(byte_limit, int):
@@ -17,10 +33,14 @@ def _probe_coefficients(stream, *, byte_limit, format_hint=None):
     if format_hint is not None:
         if not isinstance(format_hint, str) or format_hint.lower() != "icgem":
             raise ValueError("Unsupported coefficient format hint")
-        return "icgem"
+        if not strict:
+            return "icgem"
 
     origin = stream.tell()
     try:
+        if strict:
+            _header(_lines(_HeaderReader(stream, byte_limit)))
+            return "icgem"
         remaining = byte_limit
         fields = {}
         malformed = False
@@ -57,3 +77,14 @@ def _probe_coefficients(stream, *, byte_limit, format_hint=None):
         return "inconclusive"
     finally:
         stream.seek(origin)
+
+
+def _resolve_coefficient_format(stream, *, byte_limit, format_hint=None):
+    """Resolve only a recognised static header on the selected binary stream.
+
+    An explicit hint must agree with the selected content. The static
+    scanner checks the header without reading coefficient rows.
+    """
+    return _probe_coefficients(
+        stream, byte_limit=byte_limit, format_hint=format_hint, strict=True
+    )

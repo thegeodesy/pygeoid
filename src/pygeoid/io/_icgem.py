@@ -1,17 +1,23 @@
 """Local static Earth gravity fields in the ICGEM coefficient format."""
 
 import re
-from hashlib import file_digest
+from dataclasses import replace
 from math import isfinite
 from numbers import Integral
 from pathlib import Path
-from zipfile import ZipFile, is_zipfile
 
 import numpy as np
 from thegeodesy import u
 from thegeodesy.numerics import Harmonics, harmonic_index, harmonic_size
 
 from pygeoid.models import GravityModel, ModelSource
+
+from ._coefficient_stream import (
+    _CONTENT_LIMIT,
+    _METADATA_LIMIT,
+    _SOURCE_LIMIT,
+    _coefficient_stream,
+)
 
 _REQUIRED = {
     "modelname",
@@ -276,7 +282,8 @@ def read_icgem(path, *, member=None, frame=None, zero_degrees=()):
         A local .gfc file or ZIP archive. No retrieval is performed.
     member : str, optional
         Exact unique ZIP member name. Required for archives. The member
-        is streamed directly without extracting it to the file system.
+        is decoded from a verified temporary snapshot, without extracting
+        archive paths.
     frame : str, optional
         Body-fixed realisation supplied by the caller. The format does
         not establish the frame.
@@ -290,6 +297,7 @@ def read_icgem(path, *, member=None, frame=None, zero_degrees=()):
     pygeoid.models.GravityModel
         Fully normalised coefficients, declared formal or calibrated
         errors, GM in m³/s², radius in metres and source-file digest.
+        ZIP sources also record the selected content SHA-256 in their notes.
         An unknown tide system remains None. Any requested zero fill
         is recorded in the source notes, including the corresponding
         error slots, for which no standard errors were reported.
@@ -306,6 +314,10 @@ def read_icgem(path, *, member=None, frame=None, zero_degrees=()):
     -----
     Follow the static Earth field records in the 2023 ICGEM format,
     https://icgem.gfz.de/docs/ICGEM-Format-2023.pdf, pp. 1-4.
+    Source and selected content are each limited to 2 GiB, enough for
+    2,401,336 terms at several hundred bytes per record. ZIP metadata
+    reads are limited to 8 MiB; exceptionally verbose files can exceed
+    the budget. Temporary snapshots are closed after decoding.
     Omitted normalisation means fully normalised. No phase, permanent
     tide or reference-system conversion is applied.
 
@@ -325,22 +337,21 @@ def read_icgem(path, *, member=None, frame=None, zero_degrees=()):
     [1.0]
     """
     path = Path(path)
-    with path.open("rb") as raw:
-        digest = file_digest(raw, "sha256").hexdigest()
-        raw.seek(0)
-        archive = is_zipfile(raw)
-        raw.seek(0)
-        if not archive:
-            if member is not None:
-                raise ValueError("Member selection requires a ZIP archive")
-            return _decode(raw, path, digest, None, frame, zero_degrees)
-        with ZipFile(raw) as container:
-            matches = [
-                item
-                for item in container.infolist()
-                if item.filename == member and not item.is_dir()
-            ]
-            if len(matches) != 1:
-                raise ValueError("Select one unique ICGEM ZIP member")
-            with container.open(matches[0]) as stream:
-                return _decode(stream, path, digest, member, frame, zero_degrees)
+    with _coefficient_stream(
+        path,
+        member=member,
+        source_limit=_SOURCE_LIMIT,
+        content_limit=_CONTENT_LIMIT,
+        metadata_limit=_METADATA_LIMIT,
+    ) as (stream, digest, content_digest, selected_member):
+        model = _decode(stream, path, digest, selected_member, frame, zero_degrees)
+        if selected_member is not None:
+            source = replace(
+                model.source,
+                notes=(
+                    *model.source.notes,
+                    f"Selected content SHA-256 {content_digest}",
+                ),
+            )
+            model = replace(model, source=source)
+        return model

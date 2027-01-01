@@ -13,7 +13,8 @@ _DECLARATION = re.compile(
     r"Maximum degree [0-9]+|Fully normalised \(declared\)|"
     r"Fully normalised \(ICGEM default\)|"
     r"Tide system (?:unknown|tide_free|zero_tide|mean_tide)|"
-    r"Errors (?:no|formal|calibrated|calibrated_and_formal)"
+    r"Errors (?:no|formal|calibrated|calibrated_and_formal)|"
+    r"Selected content SHA-256 [0-9a-f]{64}"
 )
 
 

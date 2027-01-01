@@ -10,6 +10,9 @@ from tempfile import TemporaryFile
 from zipfile import BadZipFile, ZipFile, is_zipfile
 
 _CHUNK = 65536
+_SOURCE_LIMIT = 2 * 1024**3
+_CONTENT_LIMIT = 2 * 1024**3
+_METADATA_LIMIT = 8 * 1024**2
 
 
 class _BoundedZipReader(BufferedReader):
