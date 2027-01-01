@@ -5,6 +5,7 @@ from ._evaluation import ModelEvaluation, convert_tide, evaluate_model
 from ._gravity import GravityObservations, GravityRow, PotentialObservations
 from ._model import GravityModel, ModelSource
 from ._profile import GravityProfile, gravity_profile
+from ._reference_settings import GravityReference
 from ._survey import GravitySurvey
 
 GlobalGravityModel = GravityModel
@@ -15,6 +16,7 @@ __all__ = [
     "GravityModel",
     "GravityObservations",
     "GravityProfile",
+    "GravityReference",
     "GravityRow",
     "GravitySurvey",
     "ModelEvaluation",

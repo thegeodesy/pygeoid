@@ -9,7 +9,11 @@ def _degree_taper(first, last, *, cutoff, transition_width):
     """Return labels and weights over inclusive retained degrees.
 
     Hard cutoff includes cutoff. A positive transition falls from unity
-    at cutoff to zero at cutoff + transition_width, inclusive.
+    at cutoff to zero at cutoff + transition_width, inclusive. The
+    squared quadratic is the numerically factored form of equation (6)
+    in Barthelmes, Low Pass Filtering of Gravity Field Models:
+    https://icgem.gfz.de/docs/gentlecut_engl.pdf.
+    No service default or automatic cutoff is assumed.
     """
     if any(
         isinstance(n, (bool, np.bool_)) or not isinstance(n, Integral)

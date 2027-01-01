@@ -1,16 +1,18 @@
 """Chart-ready values without applying a service display convention."""
 
 from dataclasses import replace
+from typing import NamedTuple
 
 import numpy as np
+from thegeodesy import u
 from thegeodesy.numerics import Harmonics, harmonic_index
 
 from ._degree_amplitude import _physical_amplitude
 from ._degree_power import _degree_power
+from ._paired_power import _paired_power
 
 
-def _chart_series(model, normal_zonals, *, degrees, radius, excluded):
-    """Normal zonals must be supplied in the model's own expansion reference."""
+def _chart_selection(model, degrees, excluded):
     selected = tuple(degrees)
     omit = tuple(excluded)
     if (
@@ -25,6 +27,12 @@ def _chart_series(model, normal_zonals, *, degrees, radius, excluded):
         or set(omit) - set(selected)
     ):
         raise ValueError("Invalid display degree set")
+    return selected, omit
+
+
+def _chart_series(model, normal_zonals, *, degrees, radius, excluded):
+    """Normal zonals must be supplied in the model's own expansion reference."""
+    selected, omit = _chart_selection(model, degrees, excluded)
     c = model.coefficients.cosine.copy()
     for n, v in normal_zonals.items():
         if (
@@ -52,4 +60,48 @@ def _chart_series(model, normal_zonals, *, degrees, radius, excluded):
         p[i],
         g[i],
         tuple(n in omit for n in selected),
+    )
+
+
+class _ChartPair(NamedTuple):
+    degree: np.ndarray
+    left_potential: u.Quantity
+    right_potential: u.Quantity
+    left_radial: u.Quantity
+    right_radial: u.Quantity
+    potential_residual: u.Quantity
+    radial_residual: u.Quantity
+    zonal_residual: np.ndarray
+    difference_power: np.ndarray
+    selected: np.ndarray
+    displayed: np.ndarray
+
+
+def _chart_pair(left, right, normal_zonals, *, degrees, radius, excluded, complete):
+    """Compare normal-field residual RMS curves on an already aligned band.
+
+    Signed residuals are left minus right (RMS differences, not the RMS
+    of the coefficient difference). The signed zonal difference and
+    coefficient difference power are also retained. Selection and display
+    are inclusion masks on the full band; neither alters any curve value.
+    """
+    a, _, _, difference, _ = _paired_power(left, right, complete=complete)
+    selected, excluded = _chart_selection(left, degrees, excluded)
+    kwargs = dict(degrees=tuple(map(int, a.degree)), radius=radius, excluded=())
+    _, _, _, _, ap, ag, _ = _chart_series(left, normal_zonals, **kwargs)
+    _, _, _, _, bp, bg, _ = _chart_series(right, normal_zonals, **kwargs)
+    selected_mask = np.isin(a.degree, selected)
+    return _ChartPair(
+        a.degree,
+        ap,
+        bp,
+        ag,
+        bg,
+        ap - bp,
+        ag - bg,
+        left.coefficients.cosine[[harmonic_index(int(n), 0) for n in a.degree]]
+        - right.coefficients.cosine[[harmonic_index(int(n), 0) for n in a.degree]],
+        difference,
+        selected_mask,
+        selected_mask & ~np.isin(a.degree, excluded),
     )

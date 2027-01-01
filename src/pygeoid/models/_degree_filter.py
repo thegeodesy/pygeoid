@@ -88,3 +88,101 @@ def _model_filters(
     if truncate:
         result = result.select(max_degree=int(cutoff) + int(transition_width))
     return degrees, factors, result
+
+
+def _filtered_difference(
+    left, right, *, filters, right_filters=None, mode, paired_modes, complete
+):
+    """Compare aligned fields or filter their residual in declared order.
+
+    Each filter is a (degrees, factors) pair. In 'residual' mode only one
+    common sequence is supplied; in 'separate' mode both sequences are
+    explicit (possibly empty). Paired modes map a shared source label to
+    signed left and right Harmonics responses. No paired covariance is
+    inferred from the model's marginal errors.
+    """
+    from collections.abc import Mapping, Set
+
+    complete = tuple(complete)
+    if (
+        not isinstance(left, GravityModel)
+        or not isinstance(right, GravityModel)
+        or len(complete) != 2
+        or any(flag is not True for flag in complete)
+    ):
+        raise ValueError("Explicit complete paired support required")
+    for key in (
+        "body",
+        "frame",
+        "tide_system",
+        "gm",
+        "radius",
+        "degree",
+        "first_degree",
+    ):
+        if getattr(left, key) is None or getattr(left, key) != getattr(right, key):
+            raise ValueError("Inputs must already be aligned")
+    if any(
+        m.source and any("omitted" in note.lower() for note in m.source.notes)
+        for m in (left, right)
+    ):
+        raise ValueError("Omitted support")
+    if (
+        (mode == "residual" and right_filters is not None)
+        or (mode == "separate" and right_filters is None)
+        or mode not in ("residual", "separate")
+    ):
+        raise ValueError("Incompatible filtering declaration")
+    if not isinstance(paired_modes, Mapping) or any(
+        not isinstance(key, str) or not key.strip() for key in paired_modes
+    ):
+        raise ValueError("Expected labelled paired responses")
+
+    def chain(spec):
+        if isinstance(spec, (str, bytes, Mapping, Set)):
+            raise ValueError("Expected ordered filter sequence")
+        return tuple(spec)
+
+    a_filters = chain(filters)
+    b_filters = chain(right_filters) if mode == "separate" else ()
+
+    def difference(a, b):
+        with np.errstate(over="ignore", invalid="ignore"):
+            c = a.coefficients.cosine - b.coefficients.cosine
+            s = a.coefficients.sine - b.coefficients.sine
+        if not np.isfinite(c).all() or not np.isfinite(s).all():
+            raise ValueError("Unrepresentable coefficient residual")
+        return replace(
+            a,
+            name=f"{left.name} minus {right.name}",
+            source=None,
+            coefficients=Harmonics(c, s),
+            errors={},
+        )
+
+    def filtered(model, operations):
+        for degrees, factors in operations:
+            model = _degree_filter(model, degrees, factors, complete=True)
+        return model
+
+    def combine(a, b):
+        if mode == "residual":
+            return filtered(difference(a, b), a_filters)
+        return difference(filtered(a, a_filters), filtered(b, b_filters))
+
+    result = combine(replace(left, errors={}), replace(right, errors={}))
+    responses = {}
+    for label, pair in paired_modes.items():
+        if (
+            not isinstance(pair, (tuple, list))
+            or len(pair) != 2
+            or any(
+                not isinstance(h, Harmonics) or h.degree != left.degree for h in pair
+            )
+        ):
+            raise ValueError("Expected both signed response fields")
+        responses[label] = combine(
+            replace(left, coefficients=pair[0], errors={}),
+            replace(right, coefficients=pair[1], errors={}),
+        ).coefficients
+    return result, responses
