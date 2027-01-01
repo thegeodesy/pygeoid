@@ -65,3 +65,43 @@ def _annual_trend(times, observations, *, origin, weights, valid):
         None if amp <= max(limit, resolution) else np.arctan2(val[3], val[2]) * u.rad
     )
     return fit, observations.units, mask.copy(), phase
+
+
+def _dated_trend(months, epochs, observations, *, reference, weights, valid, windows):
+    """Fit on explicit naive civil timestamps and retain original labels/windows."""
+    from datetime import datetime
+
+    from pygeoid.models._low_degree import _valid_month
+
+    months, epochs, windows = tuple(months), tuple(epochs), tuple(windows)
+    if (
+        len(months) != len(epochs)
+        or len(windows) != len(epochs)
+        or not all(_valid_month(month) for month in months)
+        or len(set(months)) != len(months)
+    ):
+        raise ValueError("Invalid or duplicate month labels")
+    if (
+        not isinstance(reference, datetime)
+        or reference.tzinfo is not None
+        or reference.fold
+    ):
+        raise ValueError("Explicit naive civil reference required")
+    days = []
+    for t, (start, end) in zip(epochs, windows, strict=True):
+        if any(
+            not isinstance(v, datetime) or v.tzinfo is not None or v.fold
+            for v in (t, start, end)
+        ):
+            raise ValueError("Explicit naive timestamps required")
+        if not start <= t < end:
+            raise ValueError("Epoch outside supplied coverage")
+        days.append((t - reference).total_seconds() / 86400)
+    result = _annual_trend(
+        np.array(days) * u.day,
+        observations,
+        origin=0 * u.day,
+        weights=weights,
+        valid=valid,
+    )
+    return months, epochs, windows, reference, result

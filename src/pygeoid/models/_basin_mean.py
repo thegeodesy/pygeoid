@@ -5,7 +5,16 @@ from thegeodesy import u
 from thegeodesy.metrology import magnitude_in
 
 
-def _basin_mean(values, areas, fractions, missing, *, cell_ids, minimum_coverage):
+def _basin_mean(
+    values,
+    areas,
+    fractions,
+    missing,
+    *,
+    cell_ids,
+    minimum_coverage,
+    retain_invalid=False,
+):
     """Return mean, valid-area fraction, effective area and linear weights.
 
     Cell IDs must uniquely identify physical cells (including the seam).
@@ -56,16 +65,15 @@ def _basin_mean(values, areas, fractions, missing, *, cell_ids, minimum_coverage
     active = (~mask) & (weights > 0)
     effective = weights[active].sum()
     total = effective + weights[mask].sum()
-    if (
-        not np.isfinite(total)
-        or not total
-        or not effective
-        or effective / total < minimum_coverage
-    ):
+    if not np.isfinite(total) or not total:
         raise ValueError("Insufficient basin coverage")
     if not np.isfinite(x[active]).all():
         raise ValueError("Unmasked nonfinite value")
     w = np.zeros_like(weights)
+    if not effective or effective / total < minimum_coverage:
+        if retain_invalid:
+            return None, effective / total, effective * u.m**2, w
+        raise ValueError("Insufficient basin coverage")
     w[active] = weights[active] / effective
     return (
         (w[active] @ x[active]) * values.units,
@@ -73,3 +81,35 @@ def _basin_mean(values, areas, fractions, missing, *, cell_ids, minimum_coverage
         effective * u.m**2,
         w,
     )
+
+
+def _monthly_basin(rows, areas, fractions, *, cell_ids, minimum_coverage, unit):
+    """Return mean, coverage, effective area and weights by supplied month.
+
+    A missing month returns None. Insufficient support gives a None mean
+    and zero weights with the observed area and coverage.
+    """
+    if isinstance(cell_ids, (str, bytes, set, frozenset, dict)) or np.ma.is_masked(
+        cell_ids
+    ):
+        raise ValueError("Require ordered physical cell IDs")
+    out = {}
+    ids = tuple(cell_ids)
+    for month, values, missing in rows:
+        if month in out:
+            raise ValueError("Duplicate month")
+        if values is None:
+            if missing is not None:
+                raise ValueError("Missing month has no mask")
+            out[month] = None
+            continue
+        out[month] = _basin_mean(
+            values.to(unit),
+            areas,
+            fractions,
+            missing,
+            cell_ids=ids,
+            minimum_coverage=minimum_coverage,
+            retain_invalid=True,
+        )
+    return out

@@ -32,6 +32,12 @@ def _degree_amplitude(model, radius):
     """Return degree labels, potential RMS, radial RMS and signed transfers."""
     if not isinstance(model, GravityModel):
         raise TypeError("Expected a GravityModel")
+    d = _degree_power(model)
+    return _physical_amplitude(model, radius, d.degree, d.amplitude)
+
+
+def _physical_amplitude(model, radius, degree, amplitude):
+    """Scale a degree norm only after forming the requested field."""
     raw = magnitude_in(radius, u.m)
     r = np.asarray(raw)
     if (
@@ -42,20 +48,19 @@ def _degree_amplitude(model, radius):
         or r < model.radius.magnitude
     ):
         raise ValueError("Expected an exterior scalar radius")
-    d = _degree_power(model)
     with np.errstate(over="ignore", under="ignore"):
-        v, radial = _transfers(model, r, d.degree)
-        potential = d.amplitude * v
-        acceleration = d.amplitude * abs(radial)
+        v, radial = _transfers(model, r, degree)
+        potential = amplitude * v
+        acceleration = amplitude * abs(radial)
     if (
         any(not np.isfinite(x).all() for x in (v, radial, potential, acceleration))
         or np.any(v == 0)
         or np.any(radial == 0)
-        or np.any((d.amplitude != 0) & ((potential == 0) | (acceleration == 0)))
+        or np.any((amplitude != 0) & ((potential == 0) | (acceleration == 0)))
     ):
         raise ValueError("Unrepresentable physical amplitude or transfer")
     return (
-        d.degree,
+        degree,
         potential * u.m**2 / u.s**2,
         acceleration * u.m / u.s**2,
         v * u.m**2 / u.s**2,

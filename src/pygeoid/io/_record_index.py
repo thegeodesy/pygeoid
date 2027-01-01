@@ -65,3 +65,48 @@ def _record_index(
                 raise ValueError("Record index budget exceeded")
             offsets.append(hi)
         yield _RecordIndex(stream, offsets, source, content, selected)
+
+
+def _section_records(index, *, section=None, keyword=None):
+    """Iterate ordinal, section, keyword and original record lazily.
+
+    The final begin_of_head resets effective header declarations.
+    Unknown lines retain their section and exact tokens.
+    """
+    from ._icgem import _KEYS, _TIME
+
+    header_keys = _KEYS | {"water_density", "gravity_constant"}
+    record_keys = _TIME | {"gfc", "lovnr", "ocs", "acs", "ccs", "oap", "aap", "cap"}
+    start = None
+    end = len(index)
+    for ordinal in range(end):
+        tok = next(index.line(ordinal).tokens(), None)
+        if tok and tok[0] == b"begin_of_head":
+            start = ordinal
+        elif tok and tok[0] == b"end_of_head":
+            end = ordinal
+            break
+    for ordinal in range(len(index)):
+        rec = index.line(ordinal)
+        tok = next(rec.tokens(), None)
+        key = None if tok is None else tok[0]
+        if ordinal <= end and key == b"begin_of_head":
+            kind = "reset"
+        elif ordinal == end:
+            kind = "end"
+        elif start is not None and ordinal < start:
+            kind = "preamble"
+        elif ordinal < end:
+            kind = (
+                "header"
+                if key and key.decode("latin-1") in header_keys
+                else "uninterpreted"
+            )
+        else:
+            kind = (
+                "record"
+                if key and key.decode("latin-1") in record_keys
+                else "uninterpreted"
+            )
+        if (section is None or kind == section) and (keyword is None or key == keyword):
+            yield ordinal, kind, key, rec

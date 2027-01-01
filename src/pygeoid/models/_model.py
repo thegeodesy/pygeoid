@@ -155,6 +155,115 @@ class GravityModel:
         """Highest retained degree, including any trailing zeros."""
         return self.coefficients.degree
 
+    @classmethod
+    def from_file(cls, path, *, format=None, member=None, frame=None, zero_degrees=()):
+        """Load a static Earth gravity model by inspecting the local file.
+
+        Parameters
+        ----------
+        path : path-like
+            Local coefficient file or ZIP archive, with any suffix.
+        format : str, optional
+            Detect the format from the first MiB of content by default.
+            The only supported format is 'icgem'.
+        member : str, optional
+            Exact ZIP member name. An archive with a single file may
+            omit this argument.
+        frame : str, optional
+            Body-fixed frame supplied by the caller.
+        zero_degrees : iterable of int, optional
+            Entirely absent positive degrees to fill with zeros. The
+            default requires complete support, including C00.
+
+        Returns
+        -------
+        GlobalGravityModel
+            Fully normalised coefficients, GM in m³/s² and radius in
+            metres, retaining file identity and any omission notes.
+
+        Raises
+        ------
+        ValueError
+            For ambiguous selection, unsupported or incomplete data,
+            or exceeded size limits. The static ICGEM profile supports
+            degrees through 2190.
+
+        See Also
+        --------
+        pygeoid.io.read_icgem : Explicit reader with full profile limits.
+
+        Examples
+        --------
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> lines = ["modelname Small", "product_type gravity_field",
+        ...          "earth_gravity_constant 3.986e14", "radius 6378137",
+        ...          "max_degree 0", "errors no", "end_of_head", "gfc 0 0 1 0"]
+        >>> with TemporaryDirectory() as directory:
+        ...     path = Path(directory) / "small"
+        ...     _ = path.write_text(chr(10).join(lines))
+        ...     model = GlobalGravityModel.from_file(path)
+        >>> model.coefficients.cosine.tolist()
+        [1.0]
+        """
+        from pygeoid._model_files import _from_file
+
+        return _from_file(
+            path, format=format, member=member, frame=frame, zero_degrees=zero_degrees
+        )
+
+    def to_file(self, path, *, format=None, member=None, overwrite=False):
+        """Write a complete static Earth model to a local file.
+
+        Parameters
+        ----------
+        path : path-like
+            Destination file or .zip archive.
+        format : str, optional
+            Infer 'icgem' from a .gfc file or member name by default.
+            Specify 'icgem' explicitly for a different text suffix.
+        member : str, optional
+            Safe file name required only for ZIP output.
+        overwrite : bool, optional
+            Allow atomic replacement of the entire destination.
+            The default refuses existing files.
+
+        Raises
+        ------
+        FileExistsError
+            If the destination exists and overwrite is False.
+        ValueError
+            For unsupported conventions, a frame, omitted degrees,
+            inactive error notes or an invalid destination.
+
+        Notes
+        -----
+        Write canonical fully normalised coefficients through degree
+        2190 at most. Reload to obtain the new file identity. Original
+        comments and spelling are not preserved.
+
+        Examples
+        --------
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from thegeodesy import u
+        >>> from thegeodesy.numerics import Harmonics
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> model = GlobalGravityModel(name="Small", body="Earth", tide_system=None,
+        ...     gm=3.986e14*u.m**3/u.s**2, radius=6378137*u.m,
+        ...     coefficients=Harmonics([1], [0]))
+        >>> with TemporaryDirectory() as directory:
+        ...     path = Path(directory) / "small.gfc"
+        ...     model.to_file(path)
+        ...     copy = GlobalGravityModel.from_file(path)
+        >>> copy.coefficients.cosine.tolist()
+        [1.0]
+        """
+        from pygeoid._model_files import _to_file
+
+        return _to_file(self, path, format=format, member=member, overwrite=overwrite)
+
     def to_tide_system(self, target, *, amplitude, k20=0.30190):
         """Convert Earth C20 between tide-free and zero-tide conventions.
 

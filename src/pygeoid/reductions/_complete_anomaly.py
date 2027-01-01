@@ -1,5 +1,7 @@
 """Combine already supplied degree potentials for complete spherical anomalies."""
 
+from math import fsum
+
 import numpy as np
 from thegeodesy import u
 from thegeodesy.metrology import magnitude_in
@@ -43,3 +45,53 @@ def _complete_anomaly(global_potential, topographic_potential, *, degrees, radiu
         t = np.sum(b * (n.astype(float) + 1), axis=-1) / r
         unit = u.m / u.s**2
         return g * unit, t * unit, (g - t) * unit
+
+
+def _isostatic_response(global_potential, layers, *, degrees, radius, body):
+    """Combine explicitly co-located degree potentials and retain layer IDs.
+
+    Each layer is (identity, body, evaluation radius, degree potentials).
+    """
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("Explicit body required")
+    ids = []
+    terms = []
+    unit = u.m**2 / u.s**2
+    for identity, layer_body, layer_radius, potential in layers:
+        if (
+            identity in ids
+            or identity is None
+            or (isinstance(identity, str) and not identity.strip())
+            or (
+                isinstance(identity, (float, np.floating)) and not np.isfinite(identity)
+            )
+        ):
+            raise ValueError("Duplicate or missing layer identity")
+        r = magnitude_in(layer_radius, u.m)
+        if (
+            layer_body != body
+            or np.ma.is_masked(r)
+            or np.asarray(r).dtype.kind not in "fiu"
+            or not np.array_equal(r, magnitude_in(radius, u.m))
+        ):
+            raise ValueError("Incompatible layer surface")
+        if potential.shape != global_potential.shape:
+            raise ValueError("Incompatible layer degree support")
+        ids.append(identity)
+        raw = magnitude_in(potential, unit)
+        if (
+            np.ma.is_masked(raw)
+            or np.asarray(raw).dtype.kind not in "fiu"
+            or not np.isfinite(raw).all()
+        ):
+            raise ValueError("Expected finite real layer potentials")
+        terms.append(np.asarray(raw, dtype=float))
+    # A small residual may precede two much larger opposite contributions.
+    if len(terms) > 2:
+        rows = zip(*(v.flat for v in terms), strict=True)
+        total = np.fromiter(map(fsum, rows), float).reshape(global_potential.shape)
+    else:
+        total = sum(terms, np.zeros(global_potential.shape))
+    return tuple(ids), _complete_anomaly(
+        global_potential, total * unit, degrees=degrees, radius=radius
+    )

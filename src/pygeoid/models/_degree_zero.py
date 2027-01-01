@@ -40,3 +40,36 @@ def _degree_zero(model, gm_ref, radius):
     if numerator and np.any(out == 0):
         raise ValueError("Residual potential underflows binary64")
     return out * u.m**2 / u.s**2
+
+
+def _datum_term(model, gm_ref, radius, *, w0, u0, gamma):
+    """Return physical residual potential, datum potential and height offset.
+
+    W(r+h)=W(r)-gamma*h to first order, hence the datum contribution
+    is U0-W0. All potentials in m²/s².
+    """
+    values = []
+    for q, unit in (
+        (w0, u.m**2 / u.s**2),
+        (u0, u.m**2 / u.s**2),
+        (gamma, u.m / u.s**2),
+    ):
+        v = magnitude_in(q, unit)
+        if (
+            np.ma.is_masked(v)
+            or np.ndim(v)
+            or np.asarray(v).dtype.kind not in "fiu"
+            or not np.isfinite(float(v))
+        ):
+            raise ValueError("Expected finite scalar reference quantities")
+        values.append(float(v))
+    w, normal, g = values
+    if g <= 0:
+        raise ValueError("Normal gravity must be positive")
+    physical = _degree_zero(model, gm_ref, radius)
+    datum = (normal - w) * u.m**2 / u.s**2
+    with np.errstate(over="ignore", invalid="ignore"):
+        height = (physical + datum) / (g * u.m / u.s**2)
+    if not np.isfinite(height.magnitude).all():
+        raise ValueError("Unrepresentable datum height")
+    return physical, datum, height

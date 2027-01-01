@@ -55,3 +55,36 @@ def _degree_filter(model, degrees, factors, *, complete):
         coefficients=scale(model.coefficients, f),
         errors={k: scale(v, np.abs(f)) for k, v in model.errors.items()},
     )
+
+
+def _model_filters(
+    model,
+    *,
+    cutoff,
+    transition_width,
+    gaussian_length,
+    definition,
+    gaussian_radius,
+    complete,
+    truncate,
+):
+    """Return retained degree labels, applied factors and filtered model."""
+    from ._degree_taper import _degree_taper
+    from ._gaussian_width import _gaussian_width
+
+    if type(truncate) is not bool:
+        raise ValueError("Explicit truncation policy required")
+    degrees, taper = _degree_taper(
+        model.first_degree,
+        model.degree,
+        cutoff=cutoff,
+        transition_width=transition_width,
+    )
+    _, gaussian = _gaussian_width(
+        degrees, gaussian_length, definition=definition, radius=gaussian_radius
+    )
+    factors = taper * gaussian
+    result = _degree_filter(model, degrees, factors, complete=complete)
+    if truncate:
+        result = result.select(max_degree=int(cutoff) + int(transition_width))
+    return degrees, factors, result

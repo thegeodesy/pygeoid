@@ -52,7 +52,13 @@ def _copy(source, destination, limit):
 
 @contextmanager
 def _coefficient_stream(
-    path, *, member=None, source_limit, content_limit, metadata_limit=8 * 1024 * 1024
+    path,
+    *,
+    member=None,
+    source_limit,
+    content_limit,
+    metadata_limit=8 * 1024 * 1024,
+    auto_member=False,
 ):
     """Yield (stream, source digest, content digest, member name).
 
@@ -102,6 +108,11 @@ def _coefficient_stream(
             except BadZipFile as exc:
                 raise ValueError("Invalid ZIP container") from exc
             with container:
+                if auto_member and member is None:
+                    files = [item for item in container.infolist() if not item.is_dir()]
+                    if len(files) != 1:
+                        raise ValueError("Select one unique non-directory ZIP member")
+                    member = files[0].filename
                 matches = [
                     item for item in container.infolist() if item.filename == member
                 ]

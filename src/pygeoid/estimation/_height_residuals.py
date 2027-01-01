@@ -75,3 +75,43 @@ def _height_residuals(
         * u.m
     )
     return r * u.m, regional, pooled, centred
+
+
+def _eligible_residuals(
+    h,
+    height,
+    prediction,
+    *,
+    rows,
+    training,
+    withheld_strata,
+    training_complete,
+    kind,
+    groups,
+    valid,
+    datum_compatible,
+):
+    """Return eligibility evidence and numerical comparison on eligible rows."""
+    from ._height_eligibility import _height_eligibility
+
+    eligible, reasons = _height_eligibility(
+        rows,
+        training=training,
+        withheld_strata=withheld_strata,
+        training_complete=training_complete,
+    )
+    result = _height_residuals(
+        h,
+        height,
+        prediction,
+        kind=kind,
+        groups=groups,
+        valid=valid,
+        independent=eligible,
+        datum_compatible=datum_compatible,
+    )
+    reasons = tuple(
+        reason if ok else (*reason, "invalid pair")
+        for reason, ok in zip(reasons, valid, strict=True)
+    )
+    return eligible & np.asarray(valid), reasons, result

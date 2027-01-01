@@ -12,6 +12,7 @@ from thegeodesy.numerics import Harmonics, harmonic_index, harmonic_size
 
 from pygeoid.models import GravityModel, ModelSource
 
+from ._coefficient_presence import _validate_presence
 from ._coefficient_stream import (
     _CONTENT_LIMIT,
     _METADATA_LIMIT,
@@ -209,7 +210,10 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
     degree = h["max_degree"]
     excluded = tuple(zero_degrees)
     if any(
-        isinstance(k, bool) or not isinstance(k, Integral) or not 1 <= k <= degree
+        isinstance(k, (bool, np.bool_))
+        or np.ma.is_masked(k)
+        or not isinstance(k, Integral)
+        or not 1 <= k <= degree
         for k in excluded
     ) or len(set(excluded)) != len(excluded):
         raise ValueError("Expected distinct omitted positive degrees within the model")
@@ -220,8 +224,6 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
     degree_starts = [harmonic_index(n, 0) for n in range(degree + 1)]
     data = np.zeros((width, size))
     seen = np.zeros(size, dtype=bool)
-    for k in excluded:
-        seen[degree_starts[k] : harmonic_size(k)] = True
 
     unused = []
     for n, m, index, values, row in _scan_rows(
@@ -236,8 +238,10 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
                 if sigma > 0:
                     unused.append(f"Inactive {name} sigma S({n},0) = {row[4 + 2 * i]}")
                     data[2 * i + 1, index] = 0
-    if not seen.all():
-        raise ValueError("Incomplete ICGEM coefficient triangle")
+    try:
+        excluded = _validate_presence(seen, degree, zero_degrees=excluded)
+    except ValueError as exc:
+        raise ValueError("Incomplete ICGEM coefficient triangle") from exc
 
     tide = h.get("tide_system", "unknown")
     normalisation = "declared" if "norm" in h else "ICGEM default"
@@ -271,6 +275,20 @@ def _decode(stream, path, digest, member, frame, zero_degrees):
         errors=errors,
         source=source,
     )
+
+
+def _decode_snapshot(
+    stream, path, digest, content_digest, selected_member, frame, zero_degrees
+):
+    """Attach the selected content identity to a decoded archive member."""
+    model = _decode(stream, path, digest, selected_member, frame, zero_degrees)
+    if selected_member is None:
+        return model
+    source = replace(
+        model.source,
+        notes=(*model.source.notes, f"Selected content SHA-256 {content_digest}"),
+    )
+    return replace(model, source=source)
 
 
 def read_icgem(path, *, member=None, frame=None, zero_degrees=()):
@@ -344,14 +362,6 @@ def read_icgem(path, *, member=None, frame=None, zero_degrees=()):
         content_limit=_CONTENT_LIMIT,
         metadata_limit=_METADATA_LIMIT,
     ) as (stream, digest, content_digest, selected_member):
-        model = _decode(stream, path, digest, selected_member, frame, zero_degrees)
-        if selected_member is not None:
-            source = replace(
-                model.source,
-                notes=(
-                    *model.source.notes,
-                    f"Selected content SHA-256 {content_digest}",
-                ),
-            )
-            model = replace(model, source=source)
-        return model
+        return _decode_snapshot(
+            stream, path, digest, content_digest, selected_member, frame, zero_degrees
+        )

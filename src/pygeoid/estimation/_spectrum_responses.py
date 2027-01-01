@@ -95,3 +95,39 @@ def _spectrum_responses(difference, degree, response, source_covariance):
         cumulative_power_variance=variance(cumulative),
         cumulative_amplitude_variance=variance(cumulative_norm),
     )
+
+
+def _paired_responses(
+    left, right, left_modes, right_modes, source_covariance, *, complete
+):
+    """Pack active paired differences and shared signed harmonic responses."""
+    from thegeodesy.numerics import Harmonics, harmonic_index, harmonic_size
+
+    from pygeoid.models._paired_power import _paired_power
+
+    _paired_power(left, right, complete=complete)
+    a, b = tuple(left_modes), tuple(right_modes)
+    if (
+        len(a) != len(b)
+        or not a
+        or any(
+            not isinstance(v, Harmonics) or v.degree != left.degree for v in (*a, *b)
+        )
+    ):
+        raise ValueError("Explicit aligned mode pairs required")
+    labels = []
+    d = []
+    responses = []
+    for n in range(left.first_degree, left.degree + 1):
+        lo, hi = harmonic_index(n, 0), harmonic_size(n)
+
+        def pack(h):
+            return np.r_[h.cosine[lo:hi], h.sine[lo + 1 : hi]]
+
+        delta = pack(left.coefficients) - pack(right.coefficients)
+        d.extend(delta)
+        labels.extend([n] * len(delta))
+        responses.extend(
+            np.column_stack([pack(x) - pack(y) for x, y in zip(a, b, strict=True)])
+        )
+    return _spectrum_responses(d, labels, responses, source_covariance)

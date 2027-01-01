@@ -54,6 +54,12 @@ def test_scientific_package_direction():
                     "gmeterpy",
                 }, (relative, name)
                 if project == "pygeoid":
+                    # Only the model may call the two lazy file operations.
+                    if relative == Path("models/_model.py") and name in {
+                        "pygeoid._model_files._from_file",
+                        "pygeoid._model_files._to_file",
+                    }:
+                        continue
                     assert package in {owner, "models", "u", "__version__"}, (
                         relative,
                         name,
@@ -80,7 +86,8 @@ assert {'gmeterpy', 'pandas', 'joblib', 'pyshtools', 'astropy'}.isdisjoint(
     sys.modules
 )
 assert {
-    'pygeoid.io', 'pygeoid.estimation', 'pygeoid.bvp', 'pygeoid.reductions'
+    'pygeoid._model_files', 'pygeoid.io', 'pygeoid.estimation',
+    'pygeoid.bvp', 'pygeoid.reductions'
 }.isdisjoint(sys.modules)
 """
     subprocess.run([sys.executable, "-c", code], check=True, cwd=tmp_path)

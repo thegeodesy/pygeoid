@@ -33,3 +33,33 @@ def _temporal_factor(kind, elapsed, *, period=None):
         raise ValueError("Expected positive finite period")
     phase = 2 * np.pi * (np.fmod(t, p) / p)
     return np.sin(phase) if kind == "sine" else np.cos(phase)
+
+
+def _temporal_sum(base, terms, *, year):
+    """Accumulate real C/S pairs and return signed factors in input order.
+
+    Each term is (kind, C/S amplitude pair, origin, period).
+    """
+    from math import fsum
+
+    t = _years(year)
+    b = _years(base)
+    if t.ndim or not np.isfinite(t) or b.shape != (2,) or not np.isfinite(b).all():
+        raise ValueError("Invalid base or numerical year")
+    values = [b]
+    factors = []
+    for kind, amplitude, origin, period in terms:
+        a, origin = _years(amplitude), _years(origin)
+        if a.shape != (2,) or origin.ndim or not np.isfinite(a).all():
+            raise ValueError("Invalid temporal term")
+        with np.errstate(over="ignore", invalid="ignore"):
+            f = _temporal_factor(kind, t - origin, period=period)
+            if f.ndim:
+                raise ValueError("Expected scalar factor")
+            response = a * f
+        if not np.isfinite(response).all():
+            raise ValueError("Invalid temporal response")
+        values.append(response)
+        factors.append(float(f))
+    result = np.array([fsum(v[i] for v in values) for i in range(2)])
+    return result, np.array(factors)
