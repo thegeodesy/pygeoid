@@ -62,3 +62,29 @@ def _temporal_tokens(tokens, *, errors, max_degree, location):
         date=date,
         period=period,
     )
+
+
+def _group_temporal(terms, *, static=()):
+    """Group decoded version-one terms by coefficient, kind and period."""
+    groups = {}
+    static = set(static)
+    for term in terms:
+        key = term["degree"], term["order"]
+        if key in static:
+            raise ValueError("Conflicting static coefficient")
+        kind = term["kind"]
+        identity = ("trnd" if kind == "dot" else kind, term["period"])
+        group = groups.setdefault(key, {})
+        if identity in group:
+            raise ValueError("Duplicate temporal term")
+        if kind in ("asin", "acos") and not term["period"] > 0:
+            raise ValueError("Nonpositive period")
+        group[identity] = term
+    for group in groups.values():
+        if ("gfct", None) not in group:
+            raise ValueError("Missing temporal base")
+        if any(t["kind"] == "dot" for t in group.values()) and any(
+            t["kind"] in ("asin", "acos") for t in group.values()
+        ):
+            raise ValueError("Legacy dot and periodic terms conflict")
+    return groups

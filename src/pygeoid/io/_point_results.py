@@ -34,3 +34,46 @@ def _point_results(rows, sites, values, *, unit):
         (row, key, None if mask[index[key]] else converted[index[key]])
         for row, key in zip(rows, ids, strict=True)
     )
+
+
+def _point_table_field(
+    model,
+    lines,
+    *,
+    layout,
+    ellipsoid,
+    frame,
+    epoch,
+    missing_height,
+    tide_system,
+    mask,
+    potential_unit,
+    acceleration_unit,
+):
+    """Decode, locate, sample and rejoin nominal potential and acceleration."""
+    from pygeoid.models._site_field import _site_field
+
+    from ._point_rows import _decode_point_rows
+    from ._point_sites import _point_sites
+
+    rows = _decode_point_rows(lines, **layout)
+    rows, sites = _point_sites(
+        rows,
+        ellipsoid=ellipsoid,
+        frame=frame,
+        epoch=epoch,
+        missing_height=missing_height,
+    )
+    field, _ = _site_field(model, sites, tide_system=tide_system, mask=mask)
+    channels = (
+        field.field.samples.rows,
+        *field.field.gradient.components,
+        field.inward,
+        field.magnitude,
+    )
+    units = (potential_unit, *([acceleration_unit] * (len(channels) - 1)))
+    joined = [
+        _point_results(rows, sites, c, unit=u)
+        for c, u in zip(channels, units, strict=True)
+    ]
+    return rows, sites, tuple(joined)

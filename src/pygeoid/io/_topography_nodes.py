@@ -59,3 +59,33 @@ def _topography_nodes(
     if np.any(abs(y) > 90) or abs(x[-1] - x[0]) > 360:
         raise ValueError("Invalid geographic raster")
     return y * u.deg, x * u.deg
+
+
+def _registered_samples(
+    bounds, spacing, heights, blocks, *, registration, vertical_reference, seam, missing
+):
+    """Yield supplied node blocks with separate geoid-relative sampled heights."""
+    from pygeoid.models._topographic_samples import _topographic_samples
+
+    shape = heights.shape
+    y, x = _topography_nodes(
+        bounds,
+        shape,
+        spacing,
+        registration=registration,
+        vertical_reference=vertical_reference,
+        seam=seam,
+    )
+    for block in blocks:
+        values, mask = _topographic_samples(
+            y,
+            x,
+            heights,
+            block["latitude"],
+            block["unwrapped"],
+            registration="node",
+            periodic=seam == "duplicate",
+            missing=missing,
+        )
+        mask = mask | block["missing"]
+        yield block, np.where(mask, np.nan, values.m_as(u.m)) * u.m, mask

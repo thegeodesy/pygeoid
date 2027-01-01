@@ -1,8 +1,12 @@
 """Explicit alignment of two complete static fields."""
 
-import numpy as np
+from dataclasses import dataclass
 
-from ._model import GravityModel
+import numpy as np
+from thegeodesy import u
+from thegeodesy.geometry import Ellipsoid
+
+from ._model import GravityModel, _constant
 
 
 def _align_pair(left, right, *, min_degree, max_degree, gm, radius, complete):
@@ -40,3 +44,51 @@ def _align_pair(left, right, *, min_degree, max_degree, gm, radius, complete):
         )
         for m in (left, right)
     )
+
+
+@dataclass(frozen=True)
+class _ComparisonSpecification:
+    gm: u.Quantity
+    radius: u.Quantity
+    body: str
+    frame: str
+    tide_system: str
+    normalisation: str
+    min_degree: int
+    max_degree: int
+    ellipsoid: Ellipsoid
+    complete: tuple[bool, bool]
+
+    def __post_init__(self):
+        object.__setattr__(self, "gm", _constant(self.gm, u.m**3 / u.s**2))
+        object.__setattr__(self, "radius", _constant(self.radius, u.m))
+        object.__setattr__(self, "complete", tuple(self.complete))
+
+
+def _specified_pair(left, right, spec, *, reference_ellipsoid):
+    """Validate explicit comparison metadata, retaining original identities."""
+    if not isinstance(spec, _ComparisonSpecification) or not isinstance(
+        spec.ellipsoid, Ellipsoid
+    ):
+        raise TypeError("Explicit comparison specification required")
+    if spec.ellipsoid != reference_ellipsoid or spec.ellipsoid.body != spec.body:
+        raise ValueError("Conflicting reference ellipsoid")
+    if spec.normalisation != "4pi":
+        raise ValueError("Require canonical normalisation")
+    for model in (left, right):
+        if (model.body, model.frame, model.tide_system) != (
+            spec.body,
+            spec.frame,
+            spec.tide_system,
+        ):
+            raise ValueError("Incompatible conventions")
+    aligned = _align_pair(
+        left,
+        right,
+        min_degree=spec.min_degree,
+        max_degree=spec.max_degree,
+        gm=spec.gm,
+        radius=spec.radius,
+        complete=spec.complete,
+    )
+    return spec, (left, right), aligned
