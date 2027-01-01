@@ -6,6 +6,10 @@ from thegeodesy.analysis import adjust_linear
 from thegeodesy.metrology import magnitude_in
 
 
+class _InsufficientSupport(ValueError):
+    """Too few valid rows for a four-parameter fit."""
+
+
 def _annual_trend(times, observations, *, origin, weights, valid):
     """Fit constant, rate per 365.25 days, sine and cosine in supplied units.
 
@@ -35,7 +39,6 @@ def _annual_trend(times, observations, *, origin, weights, valid):
         or o.ndim
         or any(x.shape != t.shape for x in (y, w, mask))
         or mask.dtype != bool
-        or mask.sum() < 4
         or not np.isfinite(o)
         or not np.isfinite(t).all()
         or not np.isfinite(y[mask]).all()
@@ -43,6 +46,8 @@ def _annual_trend(times, observations, *, origin, weights, valid):
         or np.any(w[mask] <= 0)
     ):
         raise ValueError("Invalid observation support")
+    if mask.sum() < 4:
+        raise _InsufficientSupport("Invalid observation support")
     days = t[mask] - o
     angle = 2 * np.pi * (np.remainder(days, 365.25) / 365.25)
     design = np.column_stack(

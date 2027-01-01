@@ -87,5 +87,12 @@ def _registered_samples(
             periodic=seam == "duplicate",
             missing=missing,
         )
-        mask = mask | block["missing"]
+        absent = np.asarray(block["missing"])
+        if (
+            np.ma.is_masked(block["missing"])
+            or absent.dtype != bool
+            or absent.shape != mask.shape
+        ):
+            raise ValueError("Expected one missing flag per sample")
+        mask = mask | absent
         yield block, np.where(mask, np.nan, values.m_as(u.m)) * u.m, mask

@@ -16,13 +16,23 @@ class _PointRow:
 
 
 def _decode_point_rows(
-    lines, *, identifier, axis_order, height, delimiter, longitude_bounds, duplicate_ids
+    lines,
+    *,
+    identifier,
+    axis_order,
+    height,
+    delimiter,
+    longitude_bounds,
+    duplicate_ids,
+    latitude_limit=90,
 ):
-    """Decode ordered decimal-degree and metre values without a frame.
+    """Decode ordered decimal values without a frame or unit conversion.
 
     delimiter is 'whitespace', comma, semicolon or tab. Identifier,
     height and axis order must be declared; missing height remains None.
     duplicate_ids must be 'allow' or 'reject'. Bounds are inclusive.
+    Use degrees and metres by default. For radian coordinates pass
+    limits expressed in radians for both latitude and longitude.
     """
     if (
         type(identifier) is not bool
@@ -36,6 +46,7 @@ def _decode_point_rows(
     if not isfinite(lo) or not isfinite(hi) or lo >= hi or hi - lo > 360:
         raise ValueError("Invalid longitude bounds")
     lower, upper = Decimal(str(lo)), Decimal(str(hi))
+    limit = Decimal(str(latitude_limit))
     seen = set()
     out = []
     for i, line in enumerate(lines, 1):
@@ -65,7 +76,7 @@ def _decode_point_rows(
                 raise ValueError("Coordinate underflows binary64")
             a, b = decimals[:2]
             lat, lon = (a, b) if axis_order == "lat-lon" else (b, a)
-            if not -90 <= lat <= 90 or not lower <= lon <= upper:
+            if not -limit <= lat <= limit or not lower <= lon <= upper:
                 raise ValueError("Coordinate outside declared bounds")
             out.append(
                 _PointRow(

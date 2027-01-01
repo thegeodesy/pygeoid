@@ -8,6 +8,16 @@ from ._validity_windows import _instant, _validity_windows
 
 def _segmented_tokens(records, *, errors, max_degree, instant):
     """Select half-open base windows and their exact matching terms."""
+    groups, bases = _segment_groups(records, errors=errors, max_degree=max_degree)
+    windows = _validity_windows(bases, instant)
+    return {
+        key: None if selected is None else groups[(*key, *selected)]
+        for key, (_, selected) in windows.items()
+    }
+
+
+def _segment_groups(records, *, errors, max_degree):
+    """Parse each interval once for either single-epoch or full indexing."""
     if (
         not isinstance(max_degree, Integral)
         or isinstance(max_degree, bool)
@@ -48,10 +58,6 @@ def _segmented_tokens(records, *, errors, max_degree, instant):
         f[kind, period] = dict(raw=raw, location=location, values=v, period=period)
         if kind == "gfct":
             bases.append(((n, m), lo, hi))
-    windows = _validity_windows(bases, instant)
     if any(("gfct", None) not in g for g in groups.values()):
         raise ValueError("Orphan contribution")
-    return {
-        key: None if selected is None else groups[(*key, *selected)]
-        for key, (_, selected) in windows.items()
-    }
+    return groups, bases

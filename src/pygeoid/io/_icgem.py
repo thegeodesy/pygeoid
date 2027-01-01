@@ -80,7 +80,7 @@ def _location(number, text, index):
     return f"Line {number}, missing token {index + 1}"
 
 
-def _header(lines):
+def _header(lines, *, unnormalised=False):
     header = {}
     positions = {}
     invalid = None
@@ -117,7 +117,10 @@ def _header(lines):
         raise error("product_type", "Expected a gravity_field product")
     if header.get("format", "icgem1.0") not in {"icgem1.0", "icgem2.0"}:
         raise error("format", "Unsupported ICGEM format")
-    if header.get("norm", "fully_normalized") != "fully_normalized":
+    if unnormalised:
+        if header.get("norm") != "unnormalized":
+            raise ValueError("Require an explicit unnormalised declaration")
+    elif header.get("norm", "fully_normalized") != "fully_normalized":
         raise error("norm", "Require fully normalised coefficients")
     if header.get("tide_system", "unknown") not in {
         "unknown",

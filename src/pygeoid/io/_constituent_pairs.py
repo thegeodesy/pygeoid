@@ -54,6 +54,7 @@ def _constituent_pairs(records, *, errors, max_degree):
                 values=values,
                 sigma=sigma,
                 zonal=m == 0,
+                errors=errors,
             )
         except ValueError as exc:
             raise ValueError(f"{location}: {exc}") from exc

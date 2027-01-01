@@ -59,6 +59,7 @@ def _coefficient_stream(
     content_limit,
     metadata_limit=8 * 1024 * 1024,
     auto_member=False,
+    exact_archive=False,
 ):
     """Yield (stream, source digest, content digest, member name).
 
@@ -66,8 +67,12 @@ def _coefficient_stream(
     select exactly one non-directory ZIP member if requested. Disk usage
     is bounded by the sum of the budgets, and copy buffers by 64 KiB.
     The stream is seekable and closed on context exit. Digests describe
-    the snapshot, not a subsequent read of the original path.
+    the snapshot, not a subsequent read of the original path. For exact
+    archive replay, the stream contains the original ZIP after the selected
+    member has been verified. Read it in chunks within the metadata budget.
     """
+    if type(exact_archive) is not bool or (exact_archive and member is None):
+        raise ValueError("Exact archive replay requires a named member")
     if any(type(v) is not int or v <= 0 for v in (source_limit, content_limit)):
         raise ValueError("Expected positive integer size budgets")
     if type(metadata_limit) is not int or metadata_limit < 65557:
@@ -135,5 +140,9 @@ def _coefficient_stream(
                         raise ValueError("Invalid or truncated ZIP member") from exc
                     if count != info.file_size:
                         raise ValueError("Truncated ZIP member")
-                    with BufferedReader(content) as selected:
-                        yield selected, source_digest, content_digest, member
+                    if exact_archive:
+                        archive_stream.seek(0)
+                        yield archive_stream, source_digest, content_digest, member
+                    else:
+                        with BufferedReader(content) as selected:
+                            yield selected, source_digest, content_digest, member

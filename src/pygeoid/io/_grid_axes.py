@@ -44,13 +44,15 @@ def _grid_axes(
     seam,
     wrap,
     max_nodes,
+    registration="node",
 ):
     """Compute ordered axes from decimal-degree limits and explicit choices.
 
     endpoint is 'inclusive' (only aligned endpoint), 'exclusive', or
     'require-aligned'. seam is 'keep' or 'drop' for a full circle. wrap
     is 'none', 'cross-antimeridian' (unwrapped output), or 'minus180'
-    (wrapped output). The count budget is checked before allocating.
+    (wrapped output). Centre registration requires whole cells and
+    omits the repeated seam. The count budget is checked before allocating.
     """
     w, e, s, n, dx, dy = map(_degrees, (west, east, south, north, lon_step, lat_step))
     if (
@@ -75,6 +77,22 @@ def _grid_axes(
         e += 360
     if not 0 <= e - w <= 360:
         raise ValueError("Invalid longitude arc")
+
+    if registration == "centre":
+        if (
+            endpoint != "require-aligned"
+            or seam != "drop"
+            or (e - w) % dx
+            or (n - s) % dy
+            or w == e
+            or n == s
+        ):
+            raise ValueError(
+                "Centre registration requires complete cells and no repeated seam"
+            )
+        w, e, s, n = w + dx / 2, e - dx / 2, s + dy / 2, n - dy / 2
+    elif registration != "node":
+        raise ValueError("Unknown grid registration")
 
     def count(span, step):
         q, rem = divmod(span, step)

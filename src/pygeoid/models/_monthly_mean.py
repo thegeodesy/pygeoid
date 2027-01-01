@@ -10,8 +10,12 @@ from thegeodesy.numerics import Harmonics
 from ._model import GravityModel
 
 
-def _monthly_mean(rows, *, gap_policy):
-    """Rows are (unique month ID, already aligned complete model or None, weight)."""
+def _monthly_mean(rows, *, gap_policy, include_outside=False):
+    """Rows are (unique ID, already aligned complete model or None, weight).
+
+    With include_outside, zero-weight rows retain anomalies and signed
+    responses but never contribute to the reference.
+    """
     rows = tuple(rows)
     if any(
         key is None
@@ -31,9 +35,14 @@ def _monthly_mean(rows, *, gap_policy):
     ):
         raise ValueError("Expected real weights")
     live = [(key, m, float(w)) for key, m, w in rows if m is not None]
-    if not live or any(not np.isfinite(w) or w <= 0 for _, _, w in live):
+    if not live or any(
+        not np.isfinite(w) or w < 0 or (not include_outside and w == 0)
+        for _, _, w in live
+    ):
         raise ValueError("Invalid weights")
-    first = live[0][1]
+    first = next((model for _, model, weight in live if weight > 0), None)
+    if first is None:
+        raise ValueError("No reference support")
     for _, m, _ in live:
         if (
             not isinstance(m, GravityModel)
@@ -53,21 +62,25 @@ def _monthly_mean(rows, *, gap_policy):
         ):
             raise ValueError("Expected aligned complete models")
     w = np.array([r[2] for r in live])
+    active = w > 0
     w /= max(w)
     w /= fsum(w)
-    if np.any(w == 0):
+    if np.any(w[active] == 0):
         raise ValueError("Unrepresentable normalised weight")
 
     # Centre each coefficient about the value closest to zero in its
     # observed range. This preserves differences on a common background
     # and avoids subtracting a large offset for mixed-sign series.
+    reference_weights = w[active]
     centres = []
     for name in ("cosine", "sine"):
-        values = [getattr(m.coefficients, name) for _, m, _ in live]
+        values = [getattr(m.coefficients, name) for _, m, weight in live if weight > 0]
         anchor = np.clip(0.0, np.minimum.reduce(values), np.maximum.reduce(values))
         offsets = np.array(
             [
-                fsum((v - a) * q for v, q in zip(column, w, strict=True))
+                fsum(
+                    (v - a) * q for v, q in zip(column, reference_weights, strict=True)
+                )
                 for a, column in zip(anchor, zip(*values, strict=True), strict=True)
             ]
         )

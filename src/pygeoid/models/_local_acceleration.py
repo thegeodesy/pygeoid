@@ -19,7 +19,19 @@ def _local_acceleration(
     sample, missing = _site_field(
         model, sites, tide_system=tide_system, mask=mask, block_size=block_size
     )
-    spin = centrifugal(sites, omega, body=model.body)
+    return _project_acceleration(
+        sample,
+        missing,
+        sites,
+        body=model.body,
+        omega=omega,
+        pole_longitudes=pole_longitudes,
+    )
+
+
+def _project_acceleration(sample, missing, sites, *, body, omega, pole_longitudes):
+    """Project one existing field evaluation and its centrifugal term."""
+    spin = centrifugal(sites, omega, body=body)
     unit = u.m / u.s**2
 
     def components(field):
