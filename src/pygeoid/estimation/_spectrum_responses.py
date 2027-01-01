@@ -4,6 +4,23 @@ import numpy as np
 from thegeodesy.analysis import covariance_factor
 
 
+def _source_factor(cov):
+    # Normalise before testing definiteness so a large source variance
+    # cannot hide an impossible covariance between smaller sources.
+    diagonal = np.diag(cov)
+    if (
+        not np.array_equal(cov, cov.T)
+        or np.any(diagonal < 0)
+        or np.any(cov[diagonal == 0] != 0)
+    ):
+        raise ValueError("Invalid source covariance")
+    std = np.sqrt(diagonal)
+    scale = np.where(std == 0, 1, std)
+    with np.errstate(over="ignore"):
+        factor = covariance_factor(cov / scale[:, None] / scale)
+    return std, factor
+
+
 def _spectrum_responses(difference, degree, response, source_covariance):
     """Return degree labels, powers, their responses and cumulative responses.
 
@@ -38,19 +55,7 @@ def _spectrum_responses(difference, degree, response, source_covariance):
         or not all(np.isfinite(x).all() for x in (d, a, cov))
     ):
         raise ValueError("Explicit finite responses and source covariance required")
-    # Normalise before testing definiteness so a large source variance
-    # cannot hide an impossible covariance between smaller sources.
-    diagonal = np.diag(cov)
-    if (
-        not np.array_equal(cov, cov.T)
-        or np.any(diagonal < 0)
-        or np.any(cov[diagonal == 0] != 0)
-    ):
-        raise ValueError("Invalid source covariance")
-    std = np.sqrt(diagonal)
-    scale = np.where(std == 0, 1, std)
-    with np.errstate(over="ignore"):
-        factor = covariance_factor(cov / scale[:, None] / scale)
+    std, factor = _source_factor(cov)
     labels, inv = np.unique(n, return_inverse=True)
     with np.errstate(over="raise", invalid="raise", under="raise"):
         try:

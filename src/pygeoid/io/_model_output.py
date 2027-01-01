@@ -17,6 +17,19 @@ def _write_model_output(path, producer, *, format=None, member=None, replace=Fal
     """
     path = Path(path)
     _, member = _resolve_destination(path, format=format, member=member)
+
+    def encode(stage):
+        if member is None:
+            producer(stage)
+        else:
+            with ZipFile(stage, "w") as archive, archive.open(member, "w") as stream:
+                producer(stream)
+
+    _publish_output(path, encode, replace=replace)
+
+
+def _publish_output(path, producer, *, replace):
+    """Atomically publish a complete byte stream after its producer returns."""
     if type(replace) is not bool:
         raise ValueError("Expected explicit boolean replacement policy")
     if not replace and os.path.lexists(path):
@@ -26,14 +39,7 @@ def _write_model_output(path, producer, *, format=None, member=None, replace=Fal
     try:
         # Close the staging handle before either publishing or unlinking.
         with stage:
-            if member is None:
-                producer(stage)
-            else:
-                with (
-                    ZipFile(stage, "w") as archive,
-                    archive.open(member, "w") as stream,
-                ):
-                    producer(stream)
+            producer(stage)
         if replace:
             os.replace(temporary, path)
         else:

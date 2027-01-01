@@ -14,6 +14,7 @@ from ._catalogue import (
 from ._colorado import ColoradoLand, GravDMS05, read_colorado_land, read_gravd_ms05
 from ._gravity import read_gravity
 from ._icgem import read_icgem
+from ._listed_model import GlobalModelSelection
 from ._refb import read_refb
 from ._static_export import write_icgem
 
@@ -22,6 +23,7 @@ __all__ = [
     "ColoradoLand",
     "Dataset",
     "DatasetStatus",
+    "GlobalModelSelection",
     "GravDMS05",
     "VerifiedDataset",
     "collections",

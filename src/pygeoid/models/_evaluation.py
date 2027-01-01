@@ -112,8 +112,15 @@ def convert_tide(model, target, *, amplitude, k20=0.30190):
     -----
     For expansion radius R and GRS80 radius a, the zero-tide minus
     tide-free coefficient is :math:`k_{20} A'' R (R/a)^2 / GM`.
-    See Mäkinen (2021), The permanent tide and the International
-    Height Reference Frame IHRF, equation (29c).
+    Use the expansion radius from the original tide processing.
+    Convert before rescaling the model to a comparison radius [1]_.
+
+    References
+    ----------
+    .. [1] Mäkinen, J. (2021). The permanent tide and the International
+       Height Reference Frame IHRF. Journal of Geodesy 95, 106,
+       section 2.4.2, equations (27)–(30).
+       https://doi.org/10.1007/s00190-021-01541-5
     """
     if not isinstance(model, GravityModel):
         raise TypeError("Expected GravityModel")

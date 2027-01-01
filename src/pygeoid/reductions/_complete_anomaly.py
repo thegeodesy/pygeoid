@@ -1,5 +1,6 @@
 """Combine already supplied degree potentials for complete spherical anomalies."""
 
+from itertools import chain
 from math import fsum
 
 import numpy as np
@@ -41,10 +42,20 @@ def _complete_anomaly(global_potential, topographic_potential, *, degrees, radiu
     if not all(np.isfinite(v).all() for v in (a, b, r)) or np.any(r <= 0):
         raise ValueError("Expected finite terms and positive radii")
     with np.errstate(over="raise", invalid="raise"):
-        g = np.sum(a * (n.astype(float) - 1), axis=-1) / r
-        t = np.sum(b * (n.astype(float) + 1), axis=-1) / r
+        # Retain a small residual even if it is lost in either rounded subtotal.
+        def total(terms):
+            rows = terms.reshape(-1, n.size)
+            return np.fromiter(map(fsum, rows), float).reshape(r.shape) / r
+
+        g = a * (n.astype(float) - 1)
+        t = b * (n.astype(float) + 1)
         unit = u.m / u.s**2
-        return g * unit, t * unit, (g - t) * unit
+        rows = (
+            chain(x, -y)
+            for x, y in zip(g.reshape(-1, n.size), t.reshape(-1, n.size), strict=True)
+        )
+        residual = np.fromiter(map(fsum, rows), float).reshape(r.shape) / r
+        return total(g) * unit, total(t) * unit, residual * unit
 
 
 def _isostatic_response(global_potential, layers, *, degrees, radius, body):

@@ -8,6 +8,16 @@ def _tide_records(index, *, convert=False):
     """Return interpreted header, CS pairs and untouched unknown/AP records."""
     if convert:
         raise NotImplementedError("Tide records support inspection only")
+    header, pairs, unknown = _tide_sections(index, ("ocs", "acs", "ccs"))
+    return (
+        header,
+        _constituent_pairs(pairs, errors=header["errors"], max_degree=header["degree"]),
+        unknown,
+    )
+
+
+def _tide_sections(index, keys):
+    """Index only the requested record family and keep other rows opaque."""
     declarations = []
     love = []
     love_records = []
@@ -37,10 +47,12 @@ def _tide_records(index, *, convert=False):
                 declarations.append(raw)
             else:
                 unknown.append((ordinal, rec))
+        elif key in ("begin_of_head", "end_of_head"):
+            raise ValueError("Unexpected repeated header in data section")
         elif key == "lovnr":
             love.append(raw)
             love_records.append((ordinal, raw))
-        elif key in ("ocs", "acs", "ccs"):
+        elif key in keys:
             pairs.append((ordinal, raw))
         else:
             unknown.append((ordinal, rec))
@@ -48,8 +60,4 @@ def _tide_records(index, *, convert=False):
         raise ValueError("Missing end_of_head")
     h = _tide_header(declarations, love)
     h["love_records"] = tuple(love_records)
-    return (
-        h,
-        _constituent_pairs(pairs, errors=h["errors"], max_degree=h["degree"]),
-        tuple(unknown),
-    )
+    return h, pairs, tuple(unknown)

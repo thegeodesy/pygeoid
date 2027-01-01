@@ -1,6 +1,7 @@
 """Residual exterior monopole with explicit reference mass."""
 
 from fractions import Fraction
+from typing import NamedTuple
 
 import numpy as np
 from thegeodesy import u
@@ -73,3 +74,21 @@ def _datum_term(model, gm_ref, radius, *, w0, u0, gamma):
     if not np.isfinite(height.magnitude).all():
         raise ValueError("Unrepresentable datum height")
     return physical, datum, height
+
+
+class _DegreeZeroResult(NamedTuple):
+    c00: float
+    physical_potential: u.Quantity
+    w0_minus_u0: u.Quantity
+    datum_potential: u.Quantity
+    height: u.Quantity
+
+
+def _consistent_degree_zero(model, gm_ref, radius, *, w0, u0, gamma):
+    """Separate declared C00, residual monopole and datum height terms."""
+    physical, datum, height = _datum_term(
+        model, gm_ref, radius, w0=w0, u0=u0, gamma=gamma
+    )
+    return _DegreeZeroResult(
+        float(model.coefficients.cosine[0]), physical, -datum, datum, height
+    )

@@ -155,6 +155,132 @@ class GravityModel:
         """Highest retained degree, including any trailing zeros."""
         return self.coefficients.degree
 
+    def degree_spectrum(self, *, evaluation_radius=None):
+        r"""Compute the power and root mean square amplitude of each degree.
+
+        Parameters
+        ----------
+        evaluation_radius : pint.Quantity, optional
+            Scalar evaluation radius in metres or equivalent, at least the
+            model radius. Omit it for dimensionless results only.
+
+        Returns
+        -------
+        NamedTuple
+            Read-only vectors ordered from the first retained degree to
+            the last. Fields are degree, dimensionless power and amplitude,
+            potential RMS in m²/s² and radial acceleration RMS in m/s².
+            The last two fields are None when evaluation_radius is absent.
+
+        Raises
+        ------
+        ValueError
+            If the radius is invalid or a power or transfer does not fit
+            in binary64.
+
+        Notes
+        -----
+        For real fully normalised harmonics the mean square over a
+        sphere is the sum of the squared coefficients. At degree n the
+        amplitude is the square root of this sum. For expansion radius R
+        and evaluation radius r, the potential amplitude is multiplied
+        by :math:`(GM/r)(R/r)^n`. The radial derivative introduces a
+        further factor :math:`(n+1)/r` in the amplitude.
+
+        Examples
+        --------
+        >>> from pygeoid import u
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> from thegeodesy.numerics import Harmonics
+        >>> m = GlobalGravityModel(
+        ...     name="Synthetic", body="Earth", tide_system="zero-tide",
+        ...     gm=10*u.m**3/u.s**2, radius=2*u.m,
+        ...     coefficients=Harmonics([1, 0, 3], [0, 0, 4]))
+        >>> m.degree_spectrum().power.tolist()
+        [1.0, 25.0]
+        """
+        from ._difference_spectrum import _model_spectrum
+
+        return _model_spectrum(self, evaluation_radius)
+
+    def difference_spectrum(
+        self,
+        other,
+        *,
+        min_degree,
+        max_degree,
+        gm,
+        radius,
+        complete,
+        evaluation_radius=None,
+    ):
+        """Compare complete fields on explicit common constants and band.
+
+        Parameters
+        ----------
+        other : GravityModel
+            Model of the same body with a matching known frame and tide system.
+        min_degree, max_degree : int
+            Inclusive common band.
+        gm, radius : pint.Quantity
+            Common gravitational parameter (m³/s²) and expansion radius
+            (m), or equivalent units. Both are positive scalars.
+        complete : tuple of bool
+            Supply (True, True) to confirm complete support for both
+            models. Declared omissions prevent this comparison.
+        evaluation_radius : pint.Quantity, optional
+            Scalar radius in metres or equivalent, at least the common
+            radius. Omit it for dimensionless results only.
+
+        Returns
+        -------
+        NamedTuple
+            Read-only vectors in increasing degree order. The degree
+            labels, signed cross power, difference power and correlation
+            are dimensionless. The optional potential (m²/s²) and radial
+            acceleration (m/s²) amplitudes are None without a radius.
+
+        Raises
+        ------
+        ValueError
+            If either field lacks the band or required conventions, the
+            radii are invalid or a result is unrepresentable.
+
+        Notes
+        -----
+        After rescaling, cross power is the dot product of the two real
+        coefficient rows. Correlation divides this product by both row
+        norms and is NaN if either norm vanishes. Difference power is
+        the squared norm of the row difference. The physical amplitudes
+        apply to the difference field as in degree_spectrum.
+
+        Examples
+        --------
+        >>> from pygeoid import u
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> from thegeodesy.numerics import Harmonics
+        >>> m = GlobalGravityModel(
+        ...     name="Synthetic", body="Earth", frame="F", tide_system="zero-tide",
+        ...     gm=10*u.m**3/u.s**2, radius=2*u.m,
+        ...     coefficients=Harmonics([1], [0]))
+        >>> s = m.difference_spectrum(m, min_degree=0, max_degree=0,
+        ...     gm=m.gm, radius=m.radius, complete=(True, True))
+        >>> s.difference.tolist(), s.correlation.tolist()
+        ([0.0], [1.0])
+        """
+        from ._difference_spectrum import _difference_spectrum
+
+        return _difference_spectrum(
+            self,
+            other,
+            min_degree=min_degree,
+            max_degree=max_degree,
+            gm=gm,
+            radius=radius,
+            complete=complete,
+            evaluation_radius=evaluation_radius,
+        )
+
     @classmethod
     def from_file(cls, path, *, format=None, member=None, frame=None, zero_degrees=()):
         """Load a static Earth gravity model by inspecting the local file.
@@ -293,6 +419,11 @@ class GravityModel:
         See Also
         --------
         pygeoid.models.convert_tide : Correction formula and conventions.
+
+        Notes
+        -----
+        Apply this correction at the original tide processing radius
+        before changing the expansion radius with with_reference.
 
         Examples
         --------
