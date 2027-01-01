@@ -178,3 +178,130 @@ class GlobalModelSelection:
             model,
             representation,
         )
+
+    def open(
+        self,
+        path,
+        *,
+        name,
+        body,
+        degree,
+        tide_system,
+        digest,
+        frame=None,
+        zero_degrees=(),
+    ):
+        """Open a selected static model from explicitly supplied local bytes.
+
+        Parameters
+        ----------
+        path : path-like or VerifiedDataset
+            Local original file under any name, or a verified catalogue
+            cache entry. Its dataset must match this selection exactly.
+            The actual bytes are verified again without fetching any data.
+        name, body : str
+            Expected scientific header model name and central body.
+        degree : int
+            Expected maximum spherical harmonic degree.
+        tide_system : str or None
+            Expected permanent tide convention, e.g. 'zero-tide', or None
+            for unknown.
+        digest : str
+            Expected SHA-256 of the GFC content (not the ZIP container).
+        frame : str, optional
+            Explicit body-fixed frame, as for GlobalGravityModel.from_file.
+        zero_degrees : iterable of int, optional
+            Entirely absent degrees explicitly declared zero. Unnormalised
+            files require complete support, as for GlobalGravityModel.from_file.
+
+        Returns
+        -------
+        GlobalGravityModel
+            Model decoded from the checked snapshot. Source notes retain
+            catalogue identity and attribution. The selection retains the
+            complete listing evidence and licence metadata.
+
+        Raises
+        ------
+        ValueError
+            For mismatched cache metadata, bytes, selected member or
+            scientific expectations.
+        FileNotFoundError
+            If the supplied original is absent.
+        NotImplementedError
+            If unnormalised coefficients require scaled conversion and
+            the installed thegeodesy lacks support (added in 0.0.22).
+
+        Examples
+        --------
+        The selection alone does not provide the model bytes.
+
+        >>> from tempfile import TemporaryDirectory
+        >>> from pathlib import Path
+        >>> from pygeoid.io import GlobalModelSelection, datasets
+        >>> entry = next(d for d in datasets("icgem") if d.file.id == "icgem.egm96")
+        >>> page = "https://icgem.gfz.de/models"
+        >>> selected = GlobalModelSelection.from_listing(
+        ...     f'<a href="{entry.file.url}">EGM96</a>', requested=page,
+        ...     final=page, history=[page], approved_origins=(),
+        ...     entries=[("EGM96", "gfc", None, entry)], model="EGM96",
+        ...     edition=entry.file.edition, representation="gfc",
+        ...     catalogue_id=entry.file.id, sha256=entry.file.sha256,
+        ... )
+        >>> with TemporaryDirectory() as root:
+        ...     try:
+        ...         selected.open(Path(root) / "missing.gfc", name="EGM96",
+        ...             body="Earth", degree=360, tide_system="tide_free",
+        ...             digest=entry.file.sha256, zero_degrees=(1,))
+        ...     except FileNotFoundError:
+        ...         print("Supply original bytes")
+        Supply original bytes
+        """
+        from dataclasses import replace
+        from pathlib import Path
+
+        from ._catalogue import VerifiedDataset
+        from ._coefficient_stream import _CONTENT_LIMIT, _SOURCE_LIMIT
+        from ._model_input import _decode_model_snapshot
+        from ._pinned_source import _check_pinned
+        from ._verified_coefficients import _verified_coefficients
+
+        if isinstance(path, VerifiedDataset):
+            if path.dataset != self.dataset:
+                raise ValueError("Stale verified cache metadata")
+            path = path.path
+        with _verified_coefficients(
+            self.dataset,
+            path,
+            member=self.member,
+            source_limit=_SOURCE_LIMIT,
+            content_limit=_CONTENT_LIMIT,
+        ) as (stream, source, content, member):
+            if not isinstance(digest, str) or content != digest:
+                raise ValueError("Pinned member digest mismatch")
+            model = _decode_model_snapshot(
+                stream, Path(path), source, content, member, frame, zero_degrees
+            )
+        _check_pinned(
+            self,
+            model,
+            name=name,
+            body=body,
+            degree=degree,
+            tide_system=tide_system,
+            digest=digest,
+        )
+        notes = (*model.source.notes, *_catalogue_notes(self))
+        return replace(model, source=replace(model.source, notes=notes))
+
+
+def _catalogue_notes(selection):
+    """Preserve the catalogue attribution separately from decoding notes."""
+    dataset = selection.dataset
+    return (
+        f"Catalogue {dataset.file.id}, edition {dataset.file.edition}",
+        f"Provider: {dataset.provider}",
+        f"Citation: {dataset.citation}",
+        f"Terms: {dataset.terms}",
+        f"Listing SHA-256 {selection.listing_sha256}",
+    )

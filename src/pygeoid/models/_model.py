@@ -281,6 +281,93 @@ class GravityModel:
             evaluation_radius=evaluation_radius,
         )
 
+    def evaluate_sites(
+        self, sites, *, tide_system, mask, pole_longitudes, omega=None, block_size=64
+    ):
+        """Evaluate gravity at explicitly labelled geodetic sites.
+
+        Parameters
+        ----------
+        sites : thegeodesy.fields.FieldSites
+            Ordered positions with a known body, frame and epoch. Use
+            ellipsoidal heights when constructing the positions. Repeated
+            locations may have distinct evaluation identities.
+        tide_system : str
+            Known permanent tide convention, matching the model exactly.
+        mask : array-like of bool
+            One flag per evaluation identity. True excludes a row from
+            active results without removing its position or nominal value.
+        pole_longitudes : mapping of str to pint.Quantity
+            Meridian within ±180° for each polar evaluation identity only.
+        omega : pint.Quantity or thegeodesy.metrology.Quantity, optional
+            Non-negative angular speed about the body-fixed z axis in
+            radians per second or equivalent. None omits rotation.
+        block_size : int, optional
+            Maximum harmonic evaluation block size, default 64.
+
+        Returns
+        -------
+        NamedTuple
+            Model, sites, labelled gravitational_potential (m²/s²) and
+            gravitational_acceleration, centrifugal_acceleration and
+            total_acceleration (m/s²) in geodetic north, east, down order.
+            The same IDs and mask apply to every component. The result
+            retains pole_longitudes in radians and omega in rad/s or None.
+
+        Raises
+        ------
+        ValueError
+            For mismatched conventions, invalid masks, meridians, rotation
+            or undefined acceleration magnitude.
+
+        Notes
+        -----
+        The supplied body and frame must match the model. There is no
+        tide, frame, epoch, normal-field or height conversion. The
+        finite external series is evaluated at the supplied position;
+        continuation below the expansion radius may amplify errors.
+        Signed first-order site and angular speed responses include local
+        axis rotation. The coefficient model is held fixed. Marginal
+        coefficient errors supply no joint covariance.
+
+        Examples
+        --------
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> from thegeodesy import u
+        >>> from thegeodesy.numerics import Harmonics
+        >>> from thegeodesy.fields import FieldSites
+        >>> from thegeodesy.geometry import Ellipsoid, paired_sites
+        >>> from thegeodesy.referencing import Epoch
+        >>> model = GlobalGravityModel(
+        ...     name="Sphere", body="Earth", frame="F", tide_system="zero-tide",
+        ...     gm=4*u.m**3/u.s**2, radius=2*u.m,
+        ...     coefficients=Harmonics([1], [0]))
+        >>> point = paired_sites(
+        ...     ["station"], [0]*u.deg, [0]*u.deg, [0]*u.m,
+        ...     ellipsoid=Ellipsoid("Sphere", "Earth", 2*u.m, 0),
+        ...     frame="F", epoch=Epoch(2451545, scale="tt"))
+        >>> result = model.evaluate_sites(
+        ...     FieldSites({"visit": point[0]}), tide_system="zero-tide",
+        ...     mask=[False], pole_longitudes={})
+        >>> result.ids
+        ('visit',)
+        >>> result.gravitational_potential.values.nominal.magnitude.tolist()
+        [2.0]
+        >>> result.total_acceleration.components[2].values.nominal.magnitude.tolist()
+        [1.0]
+        """
+        from ._site_observables import _evaluate_sites
+
+        return _evaluate_sites(
+            self,
+            sites,
+            omega=omega,
+            tide_system=tide_system,
+            mask=mask,
+            pole_longitudes=pole_longitudes,
+            block_size=block_size,
+        )
+
     @classmethod
     def from_file(cls, path, *, format=None, member=None, frame=None, zero_degrees=()):
         """Load a static Earth gravity model by inspecting the local file.
@@ -299,7 +386,8 @@ class GravityModel:
             Body-fixed frame supplied by the caller.
         zero_degrees : iterable of int, optional
             Entirely absent positive degrees to fill with zeros. The
-            default requires complete support, including C00.
+            default requires complete support, including C00. Explicitly
+            unnormalised fields require all degrees to be present.
 
         Returns
         -------
@@ -313,6 +401,17 @@ class GravityModel:
             For ambiguous selection, unsupported or incomplete data,
             or exceeded size limits. The static ICGEM profile supports
             degrees through 2190.
+        NotImplementedError
+            If scaled conversion is unavailable for an unnormalised file.
+
+        Notes
+        -----
+        For an explicit ``norm unnormalized`` declaration, conversion requires
+        thegeodesy 0.0.22 or later and assumes real geodetic harmonics without
+        the Condon–Shortley phase. The same scale applies to each standard
+        error. The conversion limits the record index to 32 MiB, retained
+        records to an estimated 128 MiB and packed arrays to an estimated
+        256 MiB. A file can exceed these limits below degree 2190.
 
         See Also
         --------

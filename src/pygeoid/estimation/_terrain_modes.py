@@ -7,6 +7,7 @@ from thegeodesy.metrology import magnitude_in
 from pygeoid.models._gravity import _ids
 
 from ._slab_responses import _real, _slab_responses
+from ._spectrum_responses import _source_factor
 
 
 def _terrain_modes(
@@ -21,13 +22,19 @@ def _terrain_modes(
     source_ids,
     missing,
     restore,
+    pairs=None,
 ):
-    """Each mode maps source identity to (site IDs, signed perturbations)."""
+    """Each mode maps source identity to (site IDs, signed perturbations).
+
+    Optional ordered pairs append (pair labels, covariance) to the result.
+    Only requested entries are calculated; missing pairs yield NaN.
+    """
     ids = _ids(ids)
     sources = _ids(source_ids)
+    slope = _real(density_contrast, u.kg / u.m**3)
     if (
         height.shape != (len(ids),)
-        or _real(density_contrast, u.kg / u.m**3).shape not in ((), height.shape)
+        or slope.shape not in ((), height.shape)
         or set(height_modes) | set(density_modes) != set(sources)
     ):
         raise ValueError("Invalid shared mode identities")
@@ -73,13 +80,30 @@ def _terrain_modes(
     ):
         raise ValueError("Invalid shared source covariance")
     r = np.column_stack([magnitude_in(response[k], u.m / u.s**2) for k in sources])
-    # A covariance factor keeps variances non-negative for shared modes.
-    # Scale the eigensolver tolerance with the matrix, including tiny inputs.
-    eigenvalues, basis = np.linalg.eigh(cov.astype(float))
-    bound = np.finfo(float).eps * len(sources) * eigenvalues[-1]
-    if eigenvalues[0] < -bound:
-        raise ValueError("Expected a positive semidefinite covariance")
+    # Normalise before factoring so a large variance cannot hide an
+    # invalid covariance among smaller sources.
+    scale, factor = _source_factor(cov.astype(float))
+    mask = np.asarray(missing)
+    if not np.isfinite(np.broadcast_to(slope, height.shape)[~mask]).all():
+        raise ValueError("Unsupported density slope")
     with np.errstate(over="raise", invalid="raise"):
-        projected = (r @ basis) * np.sqrt(np.maximum(eigenvalues, 0))
+        projected = (r * scale) @ factor
         variance = np.sum(projected**2, axis=1)
-    return ids, sources, response, np.where(missing, np.nan, variance) * u.m**2 / u.s**4
+    unit = u.m**2 / u.s**4
+    result = ids, sources, response, np.where(mask, np.nan, variance) * unit
+    if pairs is None:
+        return result
+    pairs = tuple(pairs)
+    if any(isinstance(pair, str) for pair in pairs):
+        raise ValueError("Expected explicit covariance pairs")
+    labels = tuple(tuple(pair) for pair in pairs)
+    index = {key: i for i, key in enumerate(ids)}
+    if any(len(p) != 2 or any(k not in index for k in p) for p in labels):
+        raise ValueError("Unknown or invalid covariance pair")
+    values = []
+    for a, b in labels:
+        i, j = index[a], index[b]
+        values.append(
+            np.nan if mask[i] or mask[j] else np.dot(projected[i], projected[j])
+        )
+    return (*result, (labels, np.array(values) * unit))

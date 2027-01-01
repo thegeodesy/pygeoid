@@ -6,7 +6,9 @@ from dataclasses import field as component
 import numpy as np
 from thegeodesy import u
 from thegeodesy.data import ObservationVector
-from thegeodesy.gravity import GRS80, LevelEllipsoid, normal_gravity
+from thegeodesy.fields import FieldSites
+from thegeodesy.gravity import GRS80, LevelEllipsoid, normal_field, normal_gravity
+from thegeodesy.metrology import Quantity
 
 from pygeoid.models import GravitySurvey
 
@@ -161,3 +163,46 @@ class NormalGravityReduction:
             "signed_term": self.signed_term,
             "result": self.result,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class _NormalEvaluation:
+    """Explicit reference and ordered normal quantities at the given sites."""
+
+    sites: FieldSites
+    field: LevelEllipsoid
+    potential: ObservationVector
+    gravity: ObservationVector
+
+
+def _normal_quantities(sites, *, field, frame):
+    """Evaluate total normal potential and gravity magnitude at labelled sites.
+
+    Supply positions at the actual ellipsoidal heights, with the same surface
+    as the level ellipsoid and an explicit body-fixed frame whose polar axis
+    is the rotation axis of the normal field. No height substitution, frame
+    transform, Earth preset or near-surface approximation is made. Output
+    preserves site IDs, coordinate epochs, field rotation and SI units.
+
+    Only exact coordinates are supported: the released confocal potential
+    evaluator has no signed-coordinate uncertainty propagation. Below the
+    reference surface, its formula is a mathematical continuation.
+    """
+    if not isinstance(sites, FieldSites) or not isinstance(field, LevelEllipsoid):
+        raise TypeError("Expected FieldSites and explicit LevelEllipsoid")
+    if frame != sites.frame or any(
+        site.position.ellipsoid != field.surface for site in sites.points.values()
+    ):
+        raise ValueError("Require the declared frame and normal-field surface")
+    if any(site.position.xyz.responses for site in sites.points.values()):
+        raise NotImplementedError("Normal potential uncertainty is not supported")
+    coords = [sites.points[key].position.confocal for key in sites.ids]
+    beta = np.array([p.latitude.nominal.m_as(u.rad) for p in coords]) * u.rad
+    axis = np.array([p.axis.nominal.m_as(u.m) for p in coords]) * u.m
+    values = normal_field(beta, axis, field=field)
+    return _NormalEvaluation(
+        sites,
+        field,
+        ObservationVector(sites.ids, Quantity.exact(values.gravity_potential)),
+        ObservationVector(sites.ids, Quantity.exact(values.gravity)),
+    )

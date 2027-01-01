@@ -110,3 +110,106 @@ def _section_records(index, *, section=None, keyword=None):
             )
         if (section is None or kind == section) and (keyword is None or key == keyword):
             yield ordinal, kind, key, rec
+
+
+class _TokenEdit(NamedTuple):
+    ordinal: int
+    start: int
+    end: int
+    original: bytes
+    replacement: bytes
+
+
+class _EditPlan(NamedTuple):
+    source_digest: str
+    content_digest: str
+    member: str | None
+    edits: tuple[_TokenEdit, ...]
+
+
+def _plan_token_replacements(index, edits, *, source_digest, content_digest, member):
+    """Validate replacements of whole contiguous tokens in one snapshot.
+
+    Coordinates are original member-relative, half-open byte offsets and
+    the original bytes must match. Separators between tokens are immutable.
+    A plan does not modify the index, original path or archive.
+    """
+    if not isinstance(index, _RecordIndex):
+        raise TypeError("Expected source-backed record index")
+    len(index)
+    if (source_digest, content_digest, member) != (
+        index.source_digest,
+        index.content_digest,
+        index.member,
+    ):
+        raise ValueError("Stale source or member identity")
+    checked = []
+    for edit in edits:
+        if not isinstance(edit, _TokenEdit):
+            raise TypeError("Expected token edit")
+        if (
+            any(type(x) is not int for x in (edit.ordinal, edit.start, edit.end))
+            or not isinstance(edit.original, bytes)
+            or not isinstance(edit.replacement, bytes)
+            or not edit.original
+            or not edit.replacement
+            or b"\r" in edit.replacement
+            or b"\n" in edit.replacement
+            or not 0 <= edit.ordinal < len(index)
+        ):
+            raise ValueError("Invalid token edit")
+        rec = index.line(edit.ordinal)
+        start, end = edit.start, edit.end
+        if (
+            not rec.start <= start < end <= rec.end
+            or rec.raw[start - rec.start : end - rec.start] != edit.original
+        ):
+            raise ValueError("Stale record span")
+        tokens = [(lo, hi) for _, lo, hi in rec.tokens() if start <= lo and hi <= end]
+        if not tokens or tokens[0][0] != start or tokens[-1][1] != end:
+            raise ValueError("Expected complete token boundaries")
+        new = [(lo, hi) for _, lo, hi in _token_spans(edit.replacement, 0)]
+        if not new or new[0][0] != 0 or new[-1][1] != len(edit.replacement):
+            raise ValueError("Expected replacement tokens")
+        old_gaps = tuple(
+            rec.raw[a[1] - rec.start : b[0] - rec.start]
+            for a, b in zip(tokens, tokens[1:])
+        )
+        new_gaps = tuple(edit.replacement[a[1] : b[0]] for a, b in zip(new, new[1:]))
+        if old_gaps != new_gaps:
+            raise ValueError("Replacement changes within-line whitespace")
+        checked.append(edit)
+    checked.sort(key=lambda edit: edit.start)
+    if any(a.end > b.start for a, b in zip(checked, checked[1:])):
+        raise ValueError("Overlapping token edits")
+    return _EditPlan(source_digest, content_digest, member, tuple(checked))
+
+
+def _edited_records(index, plan):
+    """Yield edited member records, validating the plan before any output."""
+    if not isinstance(plan, _EditPlan):
+        raise TypeError("Expected edit plan")
+    plan = _plan_token_replacements(
+        index,
+        plan.edits,
+        source_digest=plan.source_digest,
+        content_digest=plan.content_digest,
+        member=plan.member,
+    )
+    edits = iter(plan.edits)
+    edit = next(edits, None)
+    for ordinal in range(len(index)):
+        rec = index.line(ordinal)
+        if edit is None or edit.ordinal != ordinal:
+            yield rec.raw
+            continue
+        pieces = []
+        start = rec.start
+        while edit is not None and edit.ordinal == ordinal:
+            pieces.extend(
+                (rec.raw[start - rec.start : edit.start - rec.start], edit.replacement)
+            )
+            start = edit.end
+            edit = next(edits, None)
+        pieces.append(rec.raw[start - rec.start :])
+        yield b"".join(pieces)
