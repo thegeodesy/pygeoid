@@ -12,10 +12,12 @@ from ._catalogue import (
     verify_datasets,
 )
 from ._colorado import ColoradoLand, GravDMS05, read_colorado_land, read_gravd_ms05
+from ._evaluation_files import EvaluationResult
 from ._gravity import read_gravity
 from ._icgem import read_icgem
 from ._listed_model import GlobalModelSelection
 from ._monthly_catalogue import MonthlyModelSelection
+from ._ocean_tide_model import OceanTideModel
 from ._refb import read_refb
 from ._static_export import write_icgem
 
@@ -24,9 +26,11 @@ __all__ = [
     "ColoradoLand",
     "Dataset",
     "DatasetStatus",
+    "EvaluationResult",
     "GlobalModelSelection",
     "GravDMS05",
     "MonthlyModelSelection",
+    "OceanTideModel",
     "VerifiedDataset",
     "collections",
     "datasets",

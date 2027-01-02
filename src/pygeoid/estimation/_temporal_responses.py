@@ -15,7 +15,14 @@ def _numerical(value):
         or np.asarray(value).dtype.kind not in "fiu"
     ):
         raise ValueError("Expected unmasked real numerical magnitudes")
-    return np.asarray(value, dtype=float)
+    original = np.asarray(value)
+    with np.errstate(over="ignore", under="ignore"):
+        converted = np.asarray(original, dtype=float)
+    if np.any((original != 0) & (converted == 0)) or np.any(
+        np.isfinite(original) & ~np.isfinite(converted)
+    ):
+        raise ValueError("Unrepresentable numerical response or covariance")
+    return converted
 
 
 def _identity(value):

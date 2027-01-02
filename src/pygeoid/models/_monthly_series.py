@@ -183,3 +183,76 @@ class MonthlyGravitySeries:
         if not 0 <= index < len(self.months):
             raise KeyError(month)
         return self.months[index]
+
+    def remove_reference_period(self, *, first, last, weighting, gap_policy):
+        """Subtract one common, internally computed monthly reference field.
+
+        Parameters
+        ----------
+        first, last : tuple of int
+            Inclusive nominal (year, month) reference bounds, within the
+            series. Each selected solution contributes its complete actual
+            observing coverage, not its inferred nominal calendar duration.
+        weighting : {'duration', 'equal'}
+            Duration uses actual elapsed SI nanoseconds between the supplied
+            coverage endpoints. Equal gives each available solution one vote.
+            Overlapping reference coverages are refused in either case.
+        gap_policy : {'skip', 'reject'}
+            Skip missing reference months without assigning zero-valued
+            fields, or reject an incomplete period. Outside reference
+            months retain their residuals but never contribute to the mean.
+
+        Returns
+        -------
+        _SeriesReference
+            Aligned mean, residual series, live IDs, normalised mean weights
+            and signed monthly sensitivity rows. Original coverage, epochs,
+            gaps and uncertainty evidence are retained. Use its
+            `remove_observations` method to propagate explicit signed errors
+            of corresponding monthly measurements through the same operator.
+
+        Examples
+        --------
+        >>> from thegeodesy import u
+        >>> from thegeodesy.numerics import Harmonics
+        >>> from thegeodesy.referencing import Interval
+        >>> m = GravityModel(name="S", body="Earth", frame="F",
+        ...     tide_system="zero-tide", gm=1*u.m**3/u.s**2, radius=1*u.m,
+        ...     coefficients=Harmonics([1], [0]))
+        >>> t = Epoch(2451545, scale="tt")
+        >>> a, b = t + Interval(100), t + Interval(400)
+        >>> from dataclasses import replace
+        >>> series = MonthlyGravitySeries.from_models(
+        ...     [((2025, 1), (t, a), t, m),
+        ...      ((2025, 2), (a, b), a,
+        ...       replace(m, coefficients=Harmonics([3], [0])))],
+        ...     centre="C", release="R", first=(2025, 1), last=(2025, 2),
+        ...     min_degree=0, max_degree=0, complete=True)
+        >>> result = series.remove_reference_period(
+        ...     first=(2025, 1), last=(2025, 2),
+        ...     weighting="duration", gap_policy="reject")
+        >>> result.weights
+        (0.25, 0.75)
+        >>> result.mean.coefficients.cosine.tolist()
+        [2.5]
+        """
+        from ._series_reference import _series_reference
+
+        return _series_reference(
+            self, first=first, last=last, weighting=weighting, gap_policy=gap_policy
+        )
+
+    def remove_supplied_reference(self, reference, *, identity):
+        """Subtract a separately supplied reference model, not a series mean.
+
+        The declared identity is retained as provenance. The reference must
+        cover the selected degree band and share body, frame, tide system,
+        GM and expansion radius. The result has no internally derived mean
+        weights; each live model has a +1 response to itself and -1 to the
+        supplied reference. No independence or covariance is inferred from
+        marginal model errors; explicit shared responses can be provided
+        through `remove_observations` on the result.
+        """
+        from ._series_reference import _supplied_series_reference
+
+        return _supplied_series_reference(self, reference, identity=identity)

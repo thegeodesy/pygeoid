@@ -75,6 +75,147 @@ class _GridEvaluation(NamedTuple):
         """
         return _GridSamples(_grid_norm(self.total_acceleration), self.mask.shape)
 
+    def height_anomaly_zero(
+        self,
+        *,
+        reference,
+        vertical_reference,
+        include_zero_degree,
+        datum,
+        w0=None,
+        block_size=64,
+    ):
+        """Return the linear Bruns height anomaly T(0)/gamma(0), in metres.
+
+        The original geodetic axes and missing mask are retained, but the
+        model and closed normal field are evaluated at zero ellipsoidal
+        height, irrespective of the original grid heights. This is not a
+        terrain-corrected geoid. See gravity_disturbance_sa for reference
+        declarations. An optional W0 adds (U0-W0)/gamma once.
+        """
+        from ._grid_anomalies import _grid_anomaly
+
+        return _grid_anomaly(
+            self,
+            "height_anomaly_zero",
+            reference=reference,
+            vertical_reference=vertical_reference,
+            include_zero_degree=include_zero_degree,
+            datum=datum,
+            w0=w0,
+            block_size=block_size,
+        )
+
+    def gravity_disturbance_sa(
+        self,
+        *,
+        reference,
+        vertical_reference,
+        include_zero_degree,
+        datum,
+        block_size=64,
+    ):
+        """Return the spherical approximation -dT/dr, in m/s².
+
+        Parameters
+        ----------
+        reference : GravityReference
+            Matching normal ellipsoid, epoch, tide and rotation. Subtract
+            its gravitational zonals through the model degree, in the
+            model's harmonic basis; common centrifugal terms cancel.
+        vertical_reference : VerticalReference
+            Declared ellipsoidal datum and matching tide convention.
+        include_zero_degree : bool
+            Include or omit the residual monopole. Complete support from
+            degree zero is required in either case.
+        datum : str
+            Common potential datum declaration, matching reference.
+        block_size : int, optional
+            Maximum paired sites per harmonic evaluation.
+
+        Returns
+        -------
+        NamedTuple
+            Effective surface and labelled samples in row-major order,
+            with a rectangular nominal view (NaN at missing nodes).
+
+        Notes
+        -----
+        The radius is the actual geocentric radius at the requested
+        ellipsoidal height, not the expansion radius. The signed inward
+        radial projection is not the norm of the disturbing gradient.
+        The normal expansion is finite; no exact closed-field derivative
+        or terrain continuation is inferred. No datum offset enters the
+        acceleration.
+
+        Examples
+        --------
+        >>> from thegeodesy.geometry import Ellipsoid
+        >>> from thegeodesy.gravity import LevelEllipsoid
+        >>> from thegeodesy.numerics import Harmonics
+        >>> from thegeodesy.referencing.heights import VerticalReference
+        >>> from pygeoid.models import GlobalGravityModel, GravityReference
+        >>> e = Ellipsoid("S", "Earth", 2*u.m, 0)
+        >>> t = Epoch(2451545, scale="tt")
+        >>> m = GlobalGravityModel(
+        ...     name="Control", body="Earth", frame="F", tide_system="zero-tide",
+        ...     gm=8*u.m**3/u.s**2, radius=3*u.m, coefficients=Harmonics([1],[0]))
+        >>> ref = GravityReference(
+        ...     LevelEllipsoid(e, 4*u.m**3/u.s**2, 0*u.rad/u.s), radius=2*u.m,
+        ...     u0=2*u.m**2/u.s**2, epoch=t, tide_system="zero-tide",
+        ...     datum="D", provenance="synthetic")
+        >>> g = m.evaluate_grid([0]*u.deg, [0]*u.deg, 2*u.m,
+        ...     ellipsoid=e, frame="F", epoch=t, tide_system="zero-tide",
+        ...     mask=[[False]])
+        >>> vr = VerticalReference("ellipsoidal", "F", "zero-tide")
+        >>> kw = dict(reference=ref, datum="D", include_zero_degree=True,
+        ...           vertical_reference=vr)
+        >>> g.gravity_disturbance_sa(**kw).nominal.magnitude.tolist()
+        [[0.25]]
+        >>> g.gravity_anomaly_sa(**kw).nominal.magnitude.tolist()
+        [[-0.25]]
+        >>> g.height_anomaly_zero(**kw).nominal.magnitude.tolist()
+        [[2.0]]
+        """
+        from ._grid_anomalies import _grid_anomaly
+
+        return _grid_anomaly(
+            self,
+            "gravity_disturbance_sa",
+            reference=reference,
+            vertical_reference=vertical_reference,
+            include_zero_degree=include_zero_degree,
+            datum=datum,
+            block_size=block_size,
+        )
+
+    def gravity_anomaly_sa(
+        self,
+        *,
+        reference,
+        vertical_reference,
+        include_zero_degree,
+        datum,
+        block_size=64,
+    ):
+        """Return the spherical anomaly -dT/dr - 2T/r, in m/s².
+
+        Use the same finite disturbing field, support and conventions as
+        gravity_disturbance_sa. Each degree contributes (n-1) T_n/r;
+        degree one cancels exactly. No datum potential offset is used.
+        """
+        from ._grid_anomalies import _grid_anomaly
+
+        return _grid_anomaly(
+            self,
+            "gravity_anomaly_sa",
+            reference=reference,
+            vertical_reference=vertical_reference,
+            include_zero_degree=include_zero_degree,
+            datum=datum,
+            block_size=block_size,
+        )
+
     def radial_curvature(
         self,
         reference,

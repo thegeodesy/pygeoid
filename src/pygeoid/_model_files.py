@@ -11,3 +11,9 @@ def _to_file(model, path, **options):
     from .io._static_export import _export_model
 
     return _export_model(model, path, **options)
+
+
+def _to_temporal_file(model, path, **options):
+    from .io._temporal_export import _export_temporal_model
+
+    return _export_temporal_model(model, path, **options)
