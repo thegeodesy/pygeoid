@@ -185,6 +185,98 @@ class TemporalGravityModel:
         )
         object.__setattr__(self, "entries", frozen)
 
+    def to_file(
+        self,
+        path,
+        *,
+        epochs,
+        version="icgem2.0",
+        errors=None,
+        records=None,
+        format=None,
+        member=None,
+        overwrite=False,
+    ):
+        """Write a single canonical ICGEM 2.0 temporal coefficient file.
+
+        Parameters
+        ----------
+        path : path-like
+            Local output path. The default infers ICGEM from ``.gfc``.
+            Set ``format="icgem"`` for another plain filename.
+        epochs : iterable of datetime.datetime
+            Nonempty explicit civil epoch probes with complete coverage.
+        version : {'icgem2.0'}, optional
+            Legacy 1.0 cannot represent bounded validity windows.
+        errors : str or None, optional
+            ICGEM error layout. Default uses the retained declaration.
+        records : iterable of sequences of str or None, optional
+            Exact retained parameter record lexemes in source order,
+            including error columns, dates and periods. By default, use
+            the records retained in the indexed reader's source notes.
+            For a newly constructed model supply records and errors
+            explicitly. No absent parameters or sigmas are fabricated.
+        format : {'icgem'} or None, optional
+            Coefficient format hint.
+        member : None, optional
+            Archive output is not supported.
+        overwrite : bool, optional
+            Replace an existing destination only after successful checks.
+
+        Raises
+        ------
+        FileExistsError
+            The path exists and replacement was not requested.
+        ValueError
+            The declared file format, model, parameters or epochs are
+            incompatible with the requested export.
+
+        Notes
+        -----
+        Require Earth, fully normalised phase-free amplitudes, the civil
+        Gregorian-Julian year convention, and no unencoded frame. Preserve
+        all retained parameter fields and verify them against the model,
+        including windows outside the supplied probes. Reopen the staged
+        file and compare the explicit epoch probes before publication.
+        Source identity and whitespace are replaced; unknown metadata and
+        unrepresentable windows, term origins or kinds are refused. An
+        epoch-resolved static model is not a source of temporal records.
+
+        Examples
+        --------
+        >>> from datetime import datetime
+        >>> from pathlib import Path
+        >>> from thegeodesy import u
+        >>> from tempfile import TemporaryDirectory
+        >>> from pygeoid.models import ModelSource, TemporalGravityModel
+        >>> lo, hi = datetime(2024, 1, 1), datetime(2024, 2, 1)
+        >>> model = TemporalGravityModel(
+        ...     degree=0, entries=[((lo, hi, ("base", (2, 0)), ()),)],
+        ...     convention="gregorian-julian-year", name="Synthetic", body="Earth",
+        ...     frame=None, tide_system=None, gm=4*u.m**3/u.s**2, radius=2*u.m,
+        ...     source=ModelSource("synthetic", "0"*64))
+        >>> row = "gfct 0 0 2 0 20240101.0000 20240201.0000".split()
+        >>> with TemporaryDirectory() as folder:
+        ...     path = Path(folder) / "model.gfc"
+        ...     model.to_file(path, epochs=[lo], errors="no", records=[row])
+        ...     last = path.read_text().splitlines()[-1]
+        >>> last
+        'gfct 0 0 2 0 20240101.0000 20240201.0000'
+        """
+        from pygeoid._model_files import _to_temporal_file
+
+        return _to_temporal_file(
+            self,
+            path,
+            epochs=epochs,
+            version=version,
+            errors=errors,
+            records=records,
+            format=format,
+            member=member,
+            overwrite=overwrite,
+        )
+
     def _civil_windows(self, epoch):
         # Select in exact civil time. Shift the selected window and each
         # origin relative to the target epoch before binary64 arithmetic.

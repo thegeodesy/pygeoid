@@ -3,6 +3,7 @@
 from ._comparison import GravityComparison, compare_gravity
 from ._evaluation import ModelEvaluation, convert_tide, evaluate_model
 from ._gravity import GravityObservations, GravityRow, PotentialObservations
+from ._harmonic_topography import HarmonicTopography
 from ._model import GravityModel, ModelSource
 from ._monthly_series import MonthlyGravitySeries
 from ._profile import GravityProfile, gravity_profile
@@ -21,6 +22,7 @@ __all__ = [
     "GravityReference",
     "GravityRow",
     "GravitySurvey",
+    "HarmonicTopography",
     "ModelEvaluation",
     "ModelSource",
     "MonthlyGravitySeries",

@@ -54,11 +54,16 @@ def test_scientific_package_direction():
                     "gmeterpy",
                 }, (relative, name)
                 if project == "pygeoid":
-                    # Only the model may call the two lazy file operations.
+                    # Permit only the file operations owned by each model.
                     if relative == Path("models/_model.py") and name in {
                         "pygeoid._model_files._from_file",
                         "pygeoid._model_files._to_file",
                     }:
+                        continue
+                    if (
+                        relative == Path("models/_temporal_model.py")
+                        and name == "pygeoid._model_files._to_temporal_file"
+                    ):
                         continue
                     assert package in {owner, "models", "u", "__version__"}, (
                         relative,
@@ -77,6 +82,7 @@ assert not hasattr(pygeoid, "fields")
 assert find_spec("pygeoid.geometry") is None
 assert not hasattr(pygeoid, "geometry")
 assert pygeoid.models.GravityModel.__module__.startswith("pygeoid.models.")
+assert callable(pygeoid.models.TemporalGravityModel.to_file)
 assert thegeodesy.fields.FieldSites
 assert pygeoid.u is thegeodesy.u
 assert not {"FieldSites","FieldEvaluation","evaluate_monopole"}.intersection(

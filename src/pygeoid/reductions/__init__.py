@@ -7,10 +7,12 @@ from ._atmosphere import (
 )
 from ._harmonic import HarmonicReduction, harmonic_reduction
 from ._normal import NormalGravityReduction
+from ._point_anomalies import GravityAnomaly
 from ._terrain import terrain_kernel
 from ._tides import TideReduction, tide_reduction
 
 __all__ = [
+    "GravityAnomaly",
     "HarmonicReduction",
     "NormalGravityReduction",
     "TideReduction",
