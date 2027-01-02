@@ -2,8 +2,9 @@
 
 import numpy as np
 
-from ._grid_axes import _grid_axes, _GridAxes
+from ._grid_axes import _GridAxes
 from ._grid_nodes import _grid_nodes
+from ._grid_request import GridRequest
 
 
 def _grid_extent(
@@ -32,19 +33,24 @@ def _grid_extent(
     and requested and unwrapped sampled limits). Require an exact match
     with the regenerated binary64 coordinates before yielding any blocks.
     """
-    axes = _grid_axes(
-        west,
-        east,
-        south,
-        north,
-        dx,
-        dy,
+    request = GridRequest(
+        west=west,
+        east=east,
+        south=south,
+        north=north,
+        step=(dx, dy),
         latitude_order=latitude_order,
         endpoint=endpoint,
         seam=seam,
         wrap=wrap,
         max_nodes=max_nodes,
         registration=registration,
+    )
+    axes = _GridAxes(
+        request.requested,
+        request.longitude.copy(),
+        request.latitude.copy(),
+        request.sampled_unwrapped,
     )
     if stored_axes is not None:
         if not isinstance(stored_axes, _GridAxes):

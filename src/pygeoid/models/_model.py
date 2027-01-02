@@ -368,6 +368,124 @@ class GravityModel:
             block_size=block_size,
         )
 
+    def height_anomaly_sites(
+        self,
+        sites,
+        *,
+        reference,
+        at_zero,
+        include_zero_degree,
+        include_datum,
+        datum,
+        w0,
+        mask,
+        pole_longitudes,
+        normal=None,
+        normal_gravity=None,
+        block_size=64,
+    ):
+        """Evaluate the linear Bruns height anomaly at labelled sites.
+
+        Parameters
+        ----------
+        sites : thegeodesy.fields.FieldSites
+            Dated positions in the declared reference ellipsoid and frame.
+        reference : GravityReference
+            Explicit normal field, epoch, tide system and datum. Use its
+            rotation for the model and normal fields.
+        at_zero : bool
+            False evaluates both potentials and normal gravity at the
+            supplied ellipsoidal height; True evaluates both at zero
+            height at the same geodetic latitude and longitude.
+        include_zero_degree, include_datum : bool
+            Explicit policies for the physical residual monopole and
+            separate reference potential offset U0-W0, respectively.
+            Degree-zero support must be complete, even when excluded.
+        datum : str
+            Common declared datum, matching the reference.
+        w0 : pint.Quantity, Quantity or None
+            Target potential in m²/s², supplied exactly when including the
+            datum contribution.
+        mask, pole_longitudes, block_size
+            As in evaluate_sites.
+        normal, normal_gravity : ScalarSamples, optional
+            Caller-evidenced normal gravity potential (m²/s²) and positive
+            magnitude (m/s²) at exactly the effective dated positions.
+            Supplied samples may have signed common uncertainty sources
+            and independent masks. Otherwise evaluate the closed normal
+            field; uncertain positions require supplied normal potential.
+
+        Returns
+        -------
+        NamedTuple
+            Original sites, height choice, residual and effective heights,
+            labelled normal gravity and separate disturbing, datum and
+            total height anomalies in metres. All height channels retain
+            the union of the residual and normal-gravity masks and signed
+            first-order responses.
+
+        Notes
+        -----
+        Barthelmes (STR09/02), equations (78) and (79): T(h)/gamma(h)
+        and T(0)/gamma(0), respectively. The separate optional datum
+        contribution uses the same denominator. This is a first-order
+        external-field approximation, not a terrain-corrected geoid or
+        an iterated telluroid solution. Continuation to the ellipsoid
+        can be inappropriate inside masses. No height datum conversion,
+        deflection, or inference of missing degrees is performed.
+
+        References
+        ----------
+        Barthelmes, F. (2009), Definition of Functionals of the Geopotential
+        and Their Calculation from Spherical Harmonic Models,
+        GFZ STR09/02, doi:10.2312/GFZ.b103-09026.
+
+        Examples
+        --------
+        >>> from thegeodesy.geometry import Ellipsoid, paired_sites
+        >>> from thegeodesy.fields import FieldSites
+        >>> from thegeodesy.gravity import LevelEllipsoid
+        >>> from thegeodesy.referencing import Epoch
+        >>> from pygeoid.models import GlobalGravityModel, GravityReference
+        >>> e = Ellipsoid("S", "Earth", 2*u.m, 0)
+        >>> t = Epoch(2451545, scale="tt")
+        >>> field = LevelEllipsoid(e, 4*u.m**3/u.s**2, 0*u.rad/u.s)
+        >>> ref = GravityReference(
+        ...     field, radius=2*u.m, u0=2*u.m**2/u.s**2, epoch=t,
+        ...     tide_system="zero-tide", datum="D", provenance="synthetic")
+        >>> model = GlobalGravityModel(
+        ...     name="S", body="Earth", frame="F", tide_system="zero-tide",
+        ...     gm=6*u.m**3/u.s**2, radius=2*u.m, coefficients=Harmonics([1],[0]))
+        >>> p = paired_sites(["p"], [0]*u.deg, [0]*u.deg, [2]*u.m,
+        ...     ellipsoid=e, frame="F", epoch=t)
+        >>> sites = FieldSites({"visit": p[0]})
+        >>> kw = dict(reference=ref, include_zero_degree=True, include_datum=False,
+        ...           datum="D", w0=None, mask=[False], pole_longitudes={})
+        >>> h = model.height_anomaly_sites(sites, at_zero=False, **kw)
+        >>> h.total.values.nominal.magnitude.tolist()
+        [2.0]
+        >>> h = model.height_anomaly_sites(sites, at_zero=True, **kw)
+        >>> h.total.values.nominal.magnitude.tolist()
+        [1.0]
+        """
+        from ._point_heights import _point_heights
+
+        return _point_heights(
+            self,
+            sites,
+            reference=reference,
+            at_zero=at_zero,
+            include_zero_degree=include_zero_degree,
+            include_datum=include_datum,
+            datum=datum,
+            w0=w0,
+            mask=mask,
+            pole_longitudes=pole_longitudes,
+            normal=normal,
+            normal_gravity=normal_gravity,
+            block_size=block_size,
+        )
+
     def evaluate_grid(
         self,
         latitude,

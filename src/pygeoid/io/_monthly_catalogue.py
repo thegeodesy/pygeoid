@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from ._catalogue import Dataset, VerifiedDataset
+from ._coefficient_stream import _CONTENT_LIMIT, _SOURCE_LIMIT
 from ._monthly_coverage import _month_index, _monthly_coverage, _MonthlyRecord
 from ._monthly_selection import _monthly_selection
 from ._series_manifest import (
@@ -280,4 +281,80 @@ class MonthlyModelSelection(_SeriesSelection):
                 ),
             )
             for month, pin, _ in self.months
+        )
+
+    def open(
+        self,
+        paths,
+        *,
+        frame=None,
+        zero_degrees=(),
+        source_limit=_SOURCE_LIMIT,
+        content_limit=_CONTENT_LIMIT,
+    ):
+        """Open the saved monthly selection from verified local originals.
+
+        Parameters
+        ----------
+        paths : mapping
+            Month to existing local original file, exactly one per selected
+            pin. Directories may change on relocation; retain each pinned
+            file basename. Supply no path for an unresolved or missing month.
+        frame : str, optional
+            Caller-supplied body-fixed frame realisation.
+        zero_degrees : iterable of int, optional
+            Entirely absent positive degrees permitted as declared zero.
+            By default require complete static coefficient support.
+        source_limit, content_limit : int, optional
+            Positive byte limits for each original and its selected content,
+            respectively. Both default to 2 GiB.
+
+        Returns
+        -------
+        tuple
+            Named result with the original selection and months: ordered
+            (month, replay or None, coverage records) triples. Each replay
+            is (pinned record, Dataset, GravityModel). No arithmetic or
+            missing-month replacement is performed.
+
+        Raises
+        ------
+        ValueError
+            If paths, metadata, original bytes, selected archive member or
+            coefficient contents do not match the pinned declarations.
+        FileNotFoundError
+            If a selected original is absent.
+
+        Notes
+        -----
+        Use the saved pins, not the current default catalogue. Files and
+        selected archive members are verified on bounded snapshots before
+        decoding. Return only after every selected original has been
+        successfully reopened; a failed transfer must be resolved by the
+        caller before retrying. No downloads or cache repair occur.
+
+        Examples
+        --------
+        >>> from pygeoid.io import MonthlyModelSelection
+        >>> selection = MonthlyModelSelection.from_catalogue(
+        ...     [], centre="C", release="R", first=(2024, 12), last=(2025, 1))
+        >>> selection.open({}).months
+        (((2024, 12), None, ()), ((2025, 1), None, ()))
+        """
+        from ._relocated_series import _relocated_series
+
+        selected = {
+            month: pin.record for month, pin, _ in self.months if pin is not None
+        }
+        if not isinstance(paths, Mapping) or set(paths) != set(selected):
+            raise ValueError("Expected a local path for each selected month only")
+        for month in paths:
+            _month_index(month)
+        return _relocated_series(
+            self,
+            {record: paths[month] for month, record in selected.items()},
+            frame=frame,
+            zero_degrees=zero_degrees,
+            source_limit=source_limit,
+            content_limit=content_limit,
         )

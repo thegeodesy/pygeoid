@@ -8,6 +8,8 @@ from thegeodesy.numerics import harmonic_index
 
 from pygeoid.models import GlobalGravityModel
 
+from ._static_records import _encode_static_records
+
 # The static reader records defaults and declarations in addition to the
 # source identity. Other notes may carry evidence of incomplete support.
 _DECLARATION = re.compile(
@@ -130,20 +132,26 @@ def _encode_static_gfc(model, stream, *, metadata):
     tide = (
         "unknown" if model.tide_system is None else model.tide_system.replace("-", "_")
     )
-    header = (
-        f"modelname {model.name}\nproduct_type gravity_field\n"
-        f"earth_gravity_constant {float(model.gm.magnitude)!r}\n"
-        f"radius {float(model.radius.magnitude)!r}\nmax_degree {model.degree}\n"
-        f"errors {'_and_'.join(names) or 'no'}\nnorm fully_normalized\n"
-        f"tide_system {tide}\nend_of_head\n"
-    )
-    stream.write(header.encode("ascii"))
-    for n in range(model.degree + 1):
-        for m in range(n + 1):
-            i = harmonic_index(n, m)
-            values = [
-                repr(float(value))
-                for item in series
-                for value in (item.cosine[i], item.sine[i])
-            ]
-            stream.write(f"gfc {n} {m} {' '.join(values)}\n".encode("ascii"))
+    header = {
+        "modelname": model.name,
+        "product_type": "gravity_field",
+        "earth_gravity_constant": repr(float(model.gm.magnitude)),
+        "radius": repr(float(model.radius.magnitude)),
+        "max_degree": str(model.degree),
+        "errors": "_and_".join(names) or "no",
+        "norm": "fully_normalized",
+        "tide_system": tide,
+    }
+
+    def records():
+        for n in range(model.degree + 1):
+            for m in range(n + 1):
+                i = harmonic_index(n, m)
+                values = [
+                    repr(float(value))
+                    for item in series
+                    for value in (item.cosine[i], item.sine[i])
+                ]
+                yield ("gfc", str(n), str(m), *values)
+
+    _encode_static_records(header, records(), stream)

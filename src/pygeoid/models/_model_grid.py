@@ -10,6 +10,7 @@ from thegeodesy.gravity import centrifugal
 from thegeodesy.metrology import Quantity, magnitude_in
 from thegeodesy.referencing import Epoch
 
+from ._grid_curvature import _grid_curvature, _grid_norm
 from ._local_acceleration import _components, _project_acceleration, _project_vectors
 from ._regular_sampling import _regular_sampling
 
@@ -53,6 +54,126 @@ class _GridEvaluation(NamedTuple):
     @property
     def components(self):
         return ("north", "east", "down")
+
+    def gravitation(self):
+        """Return the gravitation magnitude in m/s², excluding rotation.
+
+        The rectangular nominal view retains the original node order and
+        mask convention (nominal values remain). Signed responses of the
+        gravitational acceleration components are retained in values.
+        """
+        return _GridSamples(
+            _grid_norm(self.gravitational_acceleration), self.mask.shape
+        )
+
+    def gravity(self):
+        """Return the total gravity magnitude in m/s².
+
+        Take the norm after adding the gravitational and centrifugal
+        vectors, retaining shared signed responses and original grid mask
+        convention. Without spin this equals gravitation.
+        """
+        return _GridSamples(_grid_norm(self.total_acceleration), self.mask.shape)
+
+    def radial_curvature(
+        self,
+        reference,
+        *,
+        reference_epoch,
+        datum,
+        reference_datum,
+        min_degree,
+        max_degree,
+        gm,
+        radius,
+        complete,
+        slab_size=8,
+        block_size=64,
+    ):
+        """Return the second outward radial derivative of T in Eotvos.
+
+        Parameters
+        ----------
+        reference : GravityModel
+            Explicit gravitational harmonic reference, with the same body,
+            frame and permanent tide convention as the evaluated model.
+        reference_epoch : Epoch
+            Scalar epoch of the declared reference, matching the grid.
+        datum, reference_datum : str
+            Caller declarations of matching potential datum. No datum
+            realisation or conversion is performed.
+        min_degree, max_degree : int
+            Explicit inclusive residual band, including zero if requested.
+        gm, radius : pint.Quantity
+            Common gravitational parameter (m³/s²) and expansion radius
+            (m), not the evaluation radius or ellipsoidal height.
+        complete : tuple of bool
+            Both operands have complete support over the declared band.
+        slab_size, block_size : int
+            Maximum latitude rows per slab and paired nodes per block.
+
+        Returns
+        -------
+        pint.Quantity
+            Curvature at the stored ellipsoidal heights, in E
+            (1 E = 1e-9 s⁻²), in latitude-by-longitude order. Missing nodes
+            are NaN with the original mask and seam identities retained.
+
+        Notes
+        -----
+        T is the model minus the explicitly supplied gravitational harmonic
+        reference, after aligning the coefficients. This is W-U only if
+        the supplied fields represent those potentials with identical
+        rotation; neither a normal field nor its coefficient expansion is
+        inferred. Rotational terms are excluded from both operands,
+        regardless of the spin used for the stored acceleration result.
+        At fixed geocentric angles, each degree contributes
+        (n+1)(n+2) T_n / r² with the actual geocentric radius r. No
+        continuation to a different height or geodetic-normal derivative
+        is implied. Results are nominal: coefficient marginal uncertainties
+        do not define a joint response or covariance.
+
+        Examples
+        --------
+        >>> from thegeodesy.geometry import Ellipsoid
+        >>> from thegeodesy.numerics import Harmonics
+        >>> from pygeoid.models import GlobalGravityModel
+        >>> m = GlobalGravityModel(
+        ...     name="Sphere", body="Earth", frame="F", tide_system="zero-tide",
+        ...     gm=4*u.m**3/u.s**2, radius=2*u.m,
+        ...     coefficients=Harmonics([1], [0]))
+        >>> epoch = Epoch(2451545, scale="tt")
+        >>> g = m.evaluate_grid(
+        ...     [0]*u.deg, [0, 180]*u.deg, 0*u.m,
+        ...     ellipsoid=Ellipsoid("S", "Earth", 2*u.m, 0),
+        ...     frame="F", epoch=epoch, tide_system="zero-tide",
+        ...     mask=[[False, False]])
+        >>> g.gravitational_potential.nominal.magnitude.tolist()
+        [[2.0, 2.0]]
+        >>> g.gravitation().nominal.magnitude.tolist()
+        [[1.0, 1.0]]
+        >>> g.gravity().nominal.magnitude.tolist()
+        [[1.0, 1.0]]
+        >>> g.radial_curvature(
+        ...     m, reference_epoch=epoch, datum="D", reference_datum="D",
+        ...     min_degree=0, max_degree=0, gm=m.gm, radius=m.radius,
+        ...     complete=(True, True)).m_as(u.E).tolist()
+        [[0.0, 0.0]]
+        """
+        return _grid_curvature(
+            self,
+            reference,
+            reference_epoch=reference_epoch,
+            datum=datum,
+            reference_datum=reference_datum,
+            min_degree=min_degree,
+            max_degree=max_degree,
+            gm=gm,
+            radius=radius,
+            complete=complete,
+            slab_size=slab_size,
+            block_size=block_size,
+        )
 
 
 def _evaluate_grid(

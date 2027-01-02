@@ -11,6 +11,7 @@ from thegeodesy.metrology import Quantity
 
 from ._local_acceleration import _project_acceleration
 from ._model import GravityModel
+from ._site_deflection import _site_deflection
 from ._site_field import _site_field
 from ._site_potential import _coordinates, _gravity_potential, _norm, _normal_gravity
 
@@ -124,6 +125,43 @@ class _SiteEvaluation(NamedTuple):
             and mask. Signed coordinate responses are retained.
         """
         return _normal_gravity(self, reference, at_zero)
+
+    def deflection(self, *, normal_acceleration, angular_unit=u.rad):
+        """Compare finite upward verticals at the original evaluation heights.
+
+        Parameters
+        ----------
+        normal_acceleration : thegeodesy.fields.VectorSamples
+            Explicit independently evaluated normal acceleration, in the
+            body-fixed Cartesian axes of the very same FieldSites, with
+            matching masks. The caller is responsible for the physical
+            normal reference, epoch, permanent tide convention and spin.
+            A normal magnitude at the ellipsoid is not sufficient.
+        angular_unit : pint.Unit, default u.rad
+            Radians or arcseconds.
+
+        Returns
+        -------
+        tuple
+            One row per evaluation ID, including the NED frame and input
+            mask. Angle, north and east contain nominal unsigned separation
+            and signed projected angular differences, with their measured
+            first-order responses when differentiable. Positive directions
+            turn the reference upward vertical north or east. A null vector
+            or undefined projection gives None, not zero; a defined angle
+            with undefined uncertainty differential has measured=None.
+            The separate linear field retains the existing nominal plumb
+            ratios relative to the ellipsoidal normal, not a finite
+            difference between two gravity vectors.
+
+        Notes
+        -----
+        The geodetic local meridian (explicit at a pole) defines the
+        projection planes. No height continuation, service-specific sign
+        adjustment or implied normal vector is introduced. The finite
+        common-frame operation requires thegeodesy 0.0.22 or later.
+        """
+        return _site_deflection(self, normal_acceleration, angular_unit)
 
 
 def _evaluate_sites(
