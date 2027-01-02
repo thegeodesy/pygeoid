@@ -179,6 +179,83 @@ class GlobalModelSelection:
             representation,
         )
 
+    def revalidate_listing(self, html, *, history, approved_origins, entries):
+        """Revalidate a restored selection against supplied offline evidence.
+
+        Parameters
+        ----------
+        html : str
+            Original listing text, hashed as UTF-8 without normalisation.
+        history : iterable of str
+            Saved inclusive redirect trail; must equal the recorded trail.
+        approved_origins : iterable of tuple
+            Independently approved redirect origins (scheme, host, port).
+        entries : iterable
+            Caller-supplied pinned (model, representation, member, Dataset)
+            descriptors, as for :meth:`from_listing`.
+
+        Returns
+        -------
+        GlobalModelSelection
+            This selection, after exact validation of the listing digest,
+            redirect history, provider, edition, member and complete
+            descriptor, including attribution. No fetch or decode occurs.
+
+        Raises
+        ------
+        ValueError
+            If any recorded evidence differs or the selection is ambiguous.
+
+        Notes
+        -----
+        This checks consistency against independently retained evidence, not
+        authenticity of a coordinated replacement of all saved records.
+        Local model bytes must still be checked by :meth:`open`.
+
+        Examples
+        --------
+        >>> from pygeoid.io import GlobalModelSelection, datasets
+        >>> entry = next(d for d in datasets("icgem") if d.file.id == "icgem.egm96")
+        >>> page = "https://icgem.gfz.de/models"
+        >>> html = f'<a href="{entry.file.url}">EGM96</a>'
+        >>> evidence = dict(history=(page,), approved_origins=(),
+        ...     entries=[("EGM96", "gfc", None, entry)])
+        >>> selected = GlobalModelSelection.from_listing(
+        ...     html, requested=page, final=page, model="EGM96",
+        ...     edition=entry.file.edition, representation="gfc",
+        ...     catalogue_id=entry.file.id, sha256=entry.file.sha256, **evidence)
+        >>> selected.revalidate_listing(html, **evidence) is selected
+        True
+        """
+        from hashlib import sha256 as hash_bytes
+
+        if (
+            not isinstance(html, str)
+            or hash_bytes(html.encode("utf-8")).hexdigest() != self.listing_sha256
+        ):
+            raise ValueError("Saved listing digest mismatch")
+        chain = tuple(history)
+        if chain != self.history:
+            raise ValueError("Saved redirect history mismatch")
+        checked = self.from_listing(
+            html,
+            requested=self.requested,
+            final=self.final,
+            history=chain,
+            approved_origins=approved_origins,
+            entries=entries,
+            model=self.model,
+            edition=self.dataset.file.edition,
+            representation=self.representation,
+            catalogue_id=self.dataset.file.id,
+            sha256=self.dataset.file.sha256,
+            member=self.member,
+            provider=self.dataset.provider,
+        )
+        if checked != self:
+            raise ValueError("Saved listing descriptor mismatch")
+        return self
+
     def open(
         self,
         path,

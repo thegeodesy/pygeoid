@@ -296,3 +296,87 @@ class TemporalGravityModel:
             lacks coverage or the result is unrepresentable.
         """
         return self.at_epoch_with_responses(epoch, convention=convention).model
+
+    def mean_with_responses(self, start, end, *, convention):
+        """Resolve a static field and signed factors over a half-open interval.
+
+        Parameters
+        ----------
+        start, end : float or datetime.datetime
+            Endpoints on the same numerical year or naive Gregorian
+            convention as the model. Require complete coverage of [start,
+            end) by every packed coefficient, with positive duration.
+        convention : str
+            Must match the declared year convention.
+
+        Returns
+        -------
+        NamedTuple
+            Static mean model, interval, convention, static and variable
+            packed support, signed response rows, term metadata and union
+            of clipped interval boundaries. Rows contain (identity, factor)
+            pairs in source order; repeated labels are not merged. Terms
+            retain original and clipped windows, origins and periods;
+            inactive terms have zero factors and no clipped window.
+            Apply the factors to C and S separately. Linear rate factors
+            are in years; all other factors are dimensionless. The
+            nominal coefficients have no inferred uncertainties.
+
+        Notes
+        -----
+        Record all validity joins and integrate each continuous term
+        over its own clipped window. Weight the midpoint linear factor
+        or periodic midpoint factor times sinc(duration / period) by
+        the fraction of total interval duration. The model uses the
+        original reference and retains source provenance. No extrapolation,
+        interpolation across gaps or physical time-scale conversion.
+
+        Raises
+        ------
+        ValueError
+            For incompatible conventions, incomplete coverage, invalid
+            interval or unrepresentable numerical factors.
+        """
+        from ._interval_model import _mean_model
+
+        if convention != self.convention:
+            raise ValueError("Incompatible year convention")
+        civil = convention == "gregorian-julian-year"
+        start, end = _instant(start, civil), _instant(end, civil)
+        try:
+            return _mean_model(self, start, end)
+        except (FloatingPointError, OverflowError) as exc:
+            raise ValueError("Unrepresentable interval mean") from exc
+
+    def mean(self, start, end, *, convention):
+        """Return a duration-weighted static field on an explicit interval.
+
+        Parameters
+        ----------
+        start, end : float or datetime.datetime
+            Half-open interval with complete coverage, as in
+            mean_with_responses.
+        convention : str
+            Model's declared year convention.
+
+        Returns
+        -------
+        GlobalGravityModel
+            Nominal mean coefficients with source and interval provenance;
+            uncertainty is absent. Use mean_with_responses for signed
+            parameter factors.
+
+        Examples
+        --------
+        >>> from pygeoid.models import ModelSource, TemporalGravityModel
+        >>> cycle = ("cos", ("cosine", (2, 0), 2000, 1))
+        >>> window = (2000, 2001, ("base", (1, 0)), (cycle,))
+        >>> m = TemporalGravityModel(
+        ...     degree=0, entries=[(window,)], convention="years",
+        ...     name="M", body="Earth", frame=None, tide_system=None,
+        ...     gm=4e14*u.m**3/u.s**2, radius=6e6*u.m,
+        ...     source=ModelSource("synthetic", "0" * 64))
+        >>> m.mean(2000, 2001, convention="years").coefficients.cosine.tolist()
+        [1.0]
+        """
+        return self.mean_with_responses(start, end, convention=convention).model
